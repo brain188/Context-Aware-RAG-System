@@ -131,8 +131,9 @@ def ensure_collection(client: QdrantClient, settings: Settings) -> None:
             # so record the configured embedder as the one that wrote them.
             client.update_collection(name, metadata=embedder_stamp(settings))
             logger.warning(
-                "Collection '%s' had no embedder stamp; recorded %s. If its existing chunks "
-                "were embedded with another model, re-ingest every book.",
+                "Collection '%s' had no embedder stamp; recorded %s. Run "
+                "`python -m pipeline.verify_index` to confirm its existing chunks were "
+                "embedded with this model; if not, re-ingest every book.",
                 name,
                 embedder_stamp(settings),
             )

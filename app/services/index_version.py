@@ -128,7 +128,9 @@ async def check_index_embedder(client: AsyncQdrantClient, settings: Settings) ->
         return
     if "embedding_model" not in recorded:
         logger.warning(
-            "Collection '%s' does not record its embedder; re-ingest any book to stamp it.", name
+            "Collection '%s' does not record its embedder, so it cannot be checked. Run "
+            "`python -m pipeline.verify_index --stamp` (no re-ingest) to verify and record it.",
+            name,
         )
         return
     problems = stamp_problems(recorded, settings)

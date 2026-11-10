@@ -98,6 +98,30 @@ python -m evaluation.run_eval --retrieval-only --tag keyword --no-save --set ret
 python -m evaluation.run_eval --retrieval-only --tag keyword --no-save --set retrieval_mode=dense
 ```
 
+### Checking the index against the embedder
+
+Chunks are sized with the embedding model's own tokenizer, and ingest refuses a model that
+reads fewer tokens (`max_seq_length`) than `EMBEDDING_MAX_TOKENS`, since it would truncate
+every full chunk silently. The collection records the embedder that wrote it, and the API
+refuses to start when the configured one differs. To check a live index:
+
+```bash
+python -m pipeline.verify_index           # read-only: token lengths, re-embedded sample, stamp
+python -m pipeline.verify_index --stamp   # also record the embedder if the collection has none
+```
+
+It re-embeds a sample of stored chunks and compares them with the stored vectors: the same
+model reproduces them (cosine 1.0), while another model or version does not. A collection
+ingested before stamping existed records no embedder, so the startup guard cannot check it
+until `--stamp` records one; it only stamps once the sample reproduces.
+
+The bge query instruction (`EMBEDDING_QUERY_INSTRUCTION`) is query-only, so it can be
+compared without a re-ingest (`--set embedding_query_instruction=`). On 2026-11-06, over all
+55 questions with reranking, it tied on hit@1 (0.760), MRR (0.870) and recall, with precision@k
+0.440 vs 0.432 without it (reports `2026-11-06T17-02-27Z` without, `17-27-06Z` with). It stays
+on, as bge recommends. The reranker hides most embedder differences; a dense-only run with
+`--set retrieval_mode=dense --set retrieval_top_k=5` isolates them.
+
 ## Running the API and UI
 
 ```bash

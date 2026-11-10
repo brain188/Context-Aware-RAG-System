@@ -63,6 +63,11 @@ def _count_tokens(text: str) -> int:
     return len(_get_tokenizer().encode(text, add_special_tokens=False).ids)
 
 
+def model_token_counts(texts: list[str]) -> list[int]:
+    """Length of each text as the embedding model reads it, including [CLS]/[SEP]."""
+    return [len(e.ids) for e in _get_tokenizer().encode_batch(texts, add_special_tokens=True)]
+
+
 def _special_token_count() -> int:
     """Tokens the model adds around every input ([CLS] and [SEP] for bge)."""
     return len(_get_tokenizer().encode("", add_special_tokens=True).ids)
@@ -144,12 +149,11 @@ def _assert_fits_model(chunks: list[Chunk], limit: int) -> None:
     Raises:
         ChunkTooLongError: naming the first offending chunk's section and length.
     """
-    encodings = _get_tokenizer().encode_batch([c.text for c in chunks], add_special_tokens=True)
-    for chunk, encoding in zip(chunks, encodings):
-        if len(encoding.ids) > limit:
+    for chunk, count in zip(chunks, model_token_counts([c.text for c in chunks])):
+        if count > limit:
             raise ChunkTooLongError(
                 f"Chunk in '{chunk.metadata.section}' (p.{chunk.metadata.page_start}) has "
-                f"{len(encoding.ids)} model tokens; limit is {limit}"
+                f"{count} model tokens; limit is {limit}"
             )
 
 
