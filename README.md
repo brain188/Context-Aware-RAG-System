@@ -98,6 +98,29 @@ python -m evaluation.run_eval --retrieval-only --tag keyword --no-save --set ret
 python -m evaluation.run_eval --retrieval-only --tag keyword --no-save --set retrieval_mode=dense
 ```
 
+### Answer context (small-to-big)
+
+Retrieval, reranking and grading work on small chunks, which keeps ranking precise. A
+derivation or a multi-step procedure is often cut across several chunks of one section,
+though, so before generation each reranked chunk is widened with its neighbours from the
+same section (`app/services/context_expander.py`): nearest first, best-ranked hit first,
+up to `CONTEXT_MAX_NEIGHBOURS` per side and `CONTEXT_TOKEN_BUDGET` in all. Hits whose
+neighbourhoods touch become one excerpt, and the overlap the chunker repeats between
+chunks is removed. A citation keeps the hit's chunk id, and its page range covers the
+whole excerpt.
+
+Neighbours are found through `section_id` and `chunk_index` (position in the book), which
+the chunker writes on every chunk. A position survives deduplication gaps, so no
+`prev`/`next` ids are stored. Chunks ingested before these fields existed are used as
+retrieved, so **re-ingest the books once** to turn expansion on. Each query log record
+lists the chunks behind every source (`context_chunks`) and their size (`context_tokens`);
+the eval judge scores answers against those same excerpts.
+
+```bash
+python -m evaluation.run_eval --tag derivation --no-save --set context_max_neighbours=0   # off
+python -m evaluation.run_eval --tag derivation                                             # on
+```
+
 ### Checking the index against the embedder
 
 Chunks are sized with the embedding model's own tokenizer, and ingest refuses a model that

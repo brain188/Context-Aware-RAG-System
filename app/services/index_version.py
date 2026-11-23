@@ -51,6 +51,8 @@ _FINGERPRINT_FIELDS = (
     "retrieval_mode",
     "reranker_model",
     "rerank_top_k",
+    "context_max_neighbours",
+    "context_token_budget",
     "llm_provider",
     "llm_generation_model",
     "prompt_version",

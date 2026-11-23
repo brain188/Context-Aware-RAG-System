@@ -27,6 +27,7 @@ from app.retrieval.hybrid_retriever import HybridRetriever
 from app.retrieval.reranker import Reranker
 from app.retrieval.sparse_encoder import BM25SparseEncoder
 from app.services.cache_matcher import CacheMatcher
+from app.services.context_expander import ContextExpander
 from app.services.conversation import ConversationStore, QueryRewriter
 from app.services.generator import AnswerGenerator
 from app.services.index_version import IndexVersionProvider, embedder_stamp
@@ -125,6 +126,7 @@ class FakeLLM:
         self.fail_stream = False
         # "grade" | "rewrite" | "search_rewrite" | "cache_match" | "answer" | "structured"
         self.calls: list[str] = []
+        self.answer_prompt = ""
 
     @staticmethod
     def _pop(queue: list[str]) -> str:
@@ -161,6 +163,7 @@ class FakeLLM:
         self, *, system: str, prompt: str, max_tokens: int, request_id: str
     ) -> AsyncIterator[str]:
         self.calls.append("answer")
+        self.answer_prompt = prompt
         if self.fail_stream:
             raise LLMError("provider down")
         # Small pieces, so markers arrive split across tokens like a real stream.
@@ -237,6 +240,7 @@ async def build_test_services(
         catalog=catalog,
         query_log=query_log,
         llm_model=llm.model,
+        expander=ContextExpander(qdrant, settings),
     )
 
     async def _clear_cache(request_id: str) -> None:

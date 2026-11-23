@@ -138,6 +138,18 @@ class Settings(BaseSettings):
     # Each costs two fast-model calls (rewrite, grade).
     grader_max_retries: int = 1
 
+    # --- Context expansion (small-to-big; services/context_expander.py) ---
+    # After grading, each reranked chunk is widened with up to this many neighbouring
+    # chunks per side from its own section, so derivations split across chunks reach the
+    # model whole. 0 = off (the model sees exactly the reranked chunks).
+    context_max_neighbours: int = 2
+    # Upper bound on the answer prompt's excerpts, in estimated LLM tokens (characters / 4).
+    # Neighbours are added nearest-first, best-ranked hit first, until it is reached; the
+    # reranked chunks themselves always go in. Chunks average ~420 estimated tokens, so five
+    # hits take ~2,100 and 4,000 leaves room for about four neighbours. Keep it within the
+    # fallback model's LLM_FALLBACK_TPM_LIMIT (8,000 on Groq's free tier) with LLM_MAX_TOKENS.
+    context_token_budget: int = 4000
+
     # --- Semantic cache ---
     semantic_cache_enabled: bool = True
     # Qdrant collection of cached question embeddings; answers live in Redis.
@@ -229,6 +241,13 @@ class Settings(BaseSettings):
                 raise ValueError(
                     f"{setting}={provider} needs {provider.upper()}_API_KEY; set it in infra/.env"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _context_limits_not_negative(self) -> "Settings":
+        for name in ("context_max_neighbours", "context_token_budget"):
+            if getattr(self, name) < 0:
+                raise ValueError(f"{name.upper()} must be >= 0 (0 turns expansion off)")
         return self
 
     @model_validator(mode="after")

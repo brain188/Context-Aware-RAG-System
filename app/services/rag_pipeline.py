@@ -1,7 +1,8 @@
 """The query orchestrator: coordinates services, owns the request lifecycle.
 
 input guard → follow-up rewrite → embed → semantic cache → route → retrieve,
-rerank, grade (retrieval_stage) → generate through the grounding gate →
+rerank, grade (retrieval_stage) → widen with neighbours (context_expander) →
+generate through the grounding gate →
 citations → cache store → session save.
 
 Every query writes exactly one QueryLogRecord, including cache hits, errors,
@@ -25,6 +26,7 @@ from app.prompts import NOT_COVERED_MESSAGE
 from app.retrieval.filters import filter_from_request, is_unfiltered
 from app.retrieval.query_embedder import QueryEmbedder
 from app.services.citation import finalize_citations
+from app.services.context_expander import ContextExpander
 from app.services.conversation import ConversationStore, QueryRewriter, Turn
 from app.services.generator import AnswerGenerator
 from app.services.index_version import IndexVersionProvider
@@ -82,6 +84,7 @@ class RagPipeline:
         catalog: LibraryCatalog,
         query_log: QueryLogSink,
         llm_model: str,
+        expander: ContextExpander | None = None,
     ) -> None:
         self._settings = settings
         self._embedder = embedder
@@ -94,6 +97,7 @@ class RagPipeline:
         self._catalog = catalog
         self._query_log = query_log
         self._llm_model = llm_model
+        self._expander = expander  # None: generate from the reranked chunks as they are
 
     def prepare(self, request: QueryRequest, request_id: str) -> PreparedQuery:
         """Screen and normalize the request before anything slow runs.
@@ -179,9 +183,17 @@ class RagPipeline:
                 yield event
             return
 
-        gate = GroundingGate(len(outcome.chunks), NOT_COVERED_MESSAGE)
+        # Graded on the precise chunks; generated from them widened with their neighbours.
+        chunks = outcome.chunks
+        if self._expander is not None:
+            with timer("expand"):
+                expansion = await self._expander.expand(outcome.chunks, rid)
+            chunks = expansion.chunks
+            record.context_chunks, record.context_tokens = expansion.members, expansion.tokens
+
+        gate = GroundingGate(len(chunks), NOT_COVERED_MESSAGE)
         with timer("generate"):
-            async for delta in self._generator.generate(question, outcome.chunks, rid):
+            async for delta in self._generator.generate(question, chunks, rid):
                 if released := gate.feed(delta):
                     yield TokenEvent(text=released)
         verdict = gate.finish()
@@ -204,7 +216,7 @@ class RagPipeline:
                 verdict.invalid_markers,
                 extra={"request_id": rid},
             )
-        text, citations = finalize_citations(verdict.text, outcome.chunks)
+        text, citations = finalize_citations(verdict.text, chunks)
         low_confidence = outcome.grade.grade == "ambiguous" or outcome.widened
         if low_confidence:
             note = self._generator.low_confidence_note(outcome.widened)

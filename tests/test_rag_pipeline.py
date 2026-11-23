@@ -16,6 +16,7 @@ from app.guardrails.input_guard import InputRejectedError
 from app.llm import LLMError
 from app.models import Answer, QueryRequest
 from app.prompts import NOT_COVERED_MESSAGE
+from app.services.context_expander import Expansion
 from app.services.rag_pipeline import AnswerEvent, TokenEvent
 from conftest import CHUNK_IDS, FakeLLM, build_test_services, make_settings
 
@@ -71,6 +72,57 @@ class TestAnsweredPath:
         _, answer = await _ask(services, "What is the KL divergence?")
         assert "[S9]" not in answer.text and "[S1]" in answer.text
         assert len(answer.citations) == 1
+
+
+class _WideningExpander:
+    """Stands in for ContextExpander: appends neighbour text to every hit."""
+
+    async def expand(self, hits, request_id):
+        widened = [
+            h.model_copy(
+                update={
+                    "chunk": h.chunk.model_copy(
+                        update={"text": h.chunk.text + " NEIGHBOUR-TEXT-FOR-THE-DERIVATION"}
+                    )
+                }
+            )
+            for h in hits
+        ]
+        return Expansion(
+            chunks=widened,
+            members=[[h.chunk.chunk_id, "neighbour-id"] for h in hits],
+            added=["neighbour-id"],
+            tokens=123,
+        )
+
+
+class TestContextExpansion:
+    @pytest.mark.asyncio
+    async def test_answer_is_generated_from_the_widened_excerpts(
+        self, services: Services, llm: FakeLLM
+    ) -> None:
+        services.pipeline._expander = _WideningExpander()
+        _, answer = await _ask(services, "What is the KL divergence?")
+        assert "NEIGHBOUR-TEXT-FOR-THE-DERIVATION" in llm.answer_prompt
+        assert answer.citations[0].chunk_id == CHUNK_IDS["kl"]
+        [record] = _log_records(services)
+        assert record["context_chunks"][0] == [CHUNK_IDS["kl"], "neighbour-id"]
+        assert record["context_tokens"] == 123 and "expand" in record["latency_ms"]
+
+    @pytest.mark.asyncio
+    async def test_grader_sees_the_precise_chunks(self, services: Services, llm: FakeLLM) -> None:
+        services.pipeline._expander = _WideningExpander()
+        await _ask(services, "What is the KL divergence?")
+        assert llm.calls.index("grade") < llm.calls.index("answer")
+
+    @pytest.mark.asyncio
+    async def test_unlinked_chunks_are_generated_from_as_retrieved(
+        self, services: Services, llm: FakeLLM
+    ) -> None:
+        _, answer = await _ask(services, "What is the KL divergence?")  # real expander
+        assert answer.status == "answered"
+        [record] = _log_records(services)
+        assert record["context_chunks"][0] == [CHUNK_IDS["kl"]]
 
 
 class TestNotCoveredPath:

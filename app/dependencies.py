@@ -27,6 +27,7 @@ from app.services.ingest_jobs import IngestJobManager, load_pipeline_runner
 from app.services.library import LibraryCatalog
 from app.services.query_logger import JsonlQueryLog, QueryLogSink
 from app.services.rag_pipeline import RagPipeline
+from app.services.context_expander import ContextExpander
 from app.services.retrieval_stage import RetrievalStage
 from app.services.semantic_cache import SemanticCache
 
@@ -97,6 +98,7 @@ def build_services(settings: Settings, query_log: QueryLogSink | None = None) ->
         catalog=catalog,
         query_log=query_log,
         llm_model=generation_llm.model,
+        expander=ContextExpander(qdrant, settings),
     )
 
     async def _after_ingest(request_id: str) -> None:

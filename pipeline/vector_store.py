@@ -39,6 +39,9 @@ _PAYLOAD_INDEXES = {
     "source_path": PayloadSchemaType.KEYWORD,
     "page_start": PayloadSchemaType.INTEGER,
     "page_end": PayloadSchemaType.INTEGER,
+    # Neighbour lookups for context expansion: same section, nearby positions.
+    "section_id": PayloadSchemaType.KEYWORD,
+    "chunk_index": PayloadSchemaType.INTEGER,
 }
 
 

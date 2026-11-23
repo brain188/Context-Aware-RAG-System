@@ -26,7 +26,7 @@ from app.retrieval.sparse_encoder import BM25SparseEncoder
 logger = get_logger(__name__)
 
 
-def _payload_to_chunk(point_id: Any, payload: dict[str, Any] | None) -> Chunk:
+def payload_to_chunk(point_id: Any, payload: dict[str, Any] | None) -> Chunk:
     """Rebuild a Chunk from a Qdrant point payload written by the pipeline.
 
     Raises:
@@ -136,7 +136,7 @@ class HybridRetriever:
             raise VectorStoreError(f"Qdrant hybrid query failed: {exc}") from exc
 
         results = [
-            ScoredChunk(chunk=_payload_to_chunk(p.id, p.payload), score=p.score)
+            ScoredChunk(chunk=payload_to_chunk(p.id, p.payload), score=p.score)
             for p in response.points
         ]
         logger.info(

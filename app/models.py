@@ -27,6 +27,10 @@ class ChunkMetadata(BaseModel):
     page_end: int
     source_path: str
     content_hash: str  # SHA-256 of chunk text; used for deduplication
+    # Neighbour links for small-to-big context (app/services/context_expander.py).
+    # Optional so chunks ingested before they existed still load; those are not expanded.
+    section_id: str | None = None  # same for every chunk cut from one section (or merged run)
+    chunk_index: int | None = None  # position in the book, in reading order
 
 
 class Chunk(BaseModel):

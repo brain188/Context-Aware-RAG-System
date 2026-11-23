@@ -33,6 +33,7 @@ from app.retrieval.hybrid_retriever import HybridRetriever
 from app.retrieval.query_embedder import SentenceTransformerQueryEmbedder
 from app.retrieval.reranker import CrossEncoderScorer, Reranker
 from app.retrieval.sparse_encoder import BM25SparseEncoder
+from app.services.context_expander import join_chunks
 from app.services.index_version import (
     IndexMismatchError,
     IndexVersionProvider,
@@ -81,6 +82,8 @@ _CONFIG_FIELDS = (
     "rrf_k",
     "grade_min_rerank_score",
     "grader_max_retries",
+    "context_max_neighbours",
+    "context_token_budget",
     "chunk_min_tokens",
     "chunk_max_tokens",
     "chunk_overlap_tokens",
@@ -114,18 +117,26 @@ def eval_settings(base: Settings, overrides: dict[str, str] | None = None) -> Se
 
 
 def make_judge_step(judge: AnswerJudge, lookup: ChunkLookup) -> JudgeStep:
-    """Score an answer against the excerpts it was generated from, in the order it saw them."""
+    """Score an answer against the excerpts it was generated from, in the order it saw them.
+
+    With context expansion, those are the hits widened with their neighbours.
+    """
 
     async def step(question: EvalQuestion, observation: Observation) -> dict | None:
-        payloads = await lookup.fetch([r.chunk_id for r in observation.reranked], with_text=True)
-        excerpts = [
-            Excerpt(
-                label=f"{r.book} → {r.chapter} → p. {r.page_start}",
-                text=payloads[r.chunk_id]["text"],
-            )
-            for r in observation.reranked
-            if r.chunk_id in payloads
-        ]
+        groups = observation.context or [[r.chunk_id] for r in observation.reranked]
+        payloads = await lookup.fetch([cid for group in groups for cid in group], with_text=True)
+        excerpts = []
+        for group in groups:
+            parts = [payloads[cid] for cid in group if cid in payloads]
+            if parts:
+                first, last = parts[0], parts[-1]
+                excerpts.append(
+                    Excerpt(
+                        label=f"{first['book']} → {first['chapter']} → "
+                        f"pp. {first['page_start']}–{last['page_end']}",
+                        text=join_chunks([p["text"] for p in parts]),
+                    )
+                )
         verdict = await judge.judge(
             question.question, observation.answer, excerpts, f"judge-{question.id}"
         )

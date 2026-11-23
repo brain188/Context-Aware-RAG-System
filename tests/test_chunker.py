@@ -212,6 +212,48 @@ class TestNavigationChapters:
         assert is_navigation_chapter(chapter) is skipped
 
 
+class TestNeighbourLinks:
+    """section_id + chunk_index let the app widen a hit with the chunks around it."""
+
+    def test_chunk_index_follows_reading_order(self) -> None:
+        text = " ".join(["word"] * 80)
+        doc = _make_doc([("Ch 1", "1.1", text, 1, 2), ("Ch 1", "1.2", " ".join(["w"] * 400), 3, 9)])
+        with _patch_settings(chunk_min_tokens=50, chunk_max_tokens=100, chunk_overlap_tokens=10):
+            chunks = chunk_document(doc)
+        assert [c.metadata.chunk_index for c in chunks] == list(range(len(chunks)))
+
+    def test_sub_chunks_of_one_section_share_its_id(self) -> None:
+        doc = _make_doc(
+            [("Ch 1", "1.1 Long", " ".join(["w"] * 400), 1, 9), ("Ch 1", "1.2", "x " * 80, 10, 11)]
+        )
+        with _patch_settings(chunk_min_tokens=50, chunk_max_tokens=100, chunk_overlap_tokens=10):
+            chunks = chunk_document(doc)
+        long_ids = {c.metadata.section_id for c in chunks if c.metadata.section == "1.1 Long"}
+        other_ids = {c.metadata.section_id for c in chunks if c.metadata.section == "1.2"}
+        assert len(long_ids) == 1 and len(other_ids) == 1 and long_ids != other_ids
+        assert None not in long_ids
+
+    def test_repeated_titles_get_different_ids(self) -> None:
+        text = " ".join(["word"] * 80)
+        doc = _make_doc([("Ch 1", "Summary", text, 1, 2), ("Ch 2", "Summary", text, 3, 4)])
+        with _patch_settings(chunk_min_tokens=50, chunk_max_tokens=200):
+            first, second = chunk_document(doc)
+        assert first.metadata.section_id != second.metadata.section_id
+
+    def test_merged_small_sections_are_one_section(self) -> None:
+        tiny = " ".join(["word"] * 20)
+        doc = _make_doc([("Ch 1", "1.1", tiny, 1, 1), ("Ch 1", "1.2", tiny, 2, 2)])
+        with _patch_settings(chunk_min_tokens=30, chunk_max_tokens=200):
+            (chunk,) = chunk_document(doc)
+        assert chunk.metadata.section_id is not None
+
+    def test_ids_are_stable_across_runs(self) -> None:
+        doc = _make_doc([("Ch 1", "1.1", " ".join(["word"] * 80), 1, 2)])
+        with _patch_settings(chunk_min_tokens=50, chunk_max_tokens=200):
+            (a,), (b,) = chunk_document(doc), chunk_document(doc)
+        assert a.metadata.section_id == b.metadata.section_id
+
+
 class TestChunkSizeBounds:
     def test_overlong_section_is_split(self) -> None:
         """A section with more tokens than max must be split into multiple chunks."""

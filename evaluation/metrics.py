@@ -38,7 +38,9 @@ class Observation:
     """What the system did for one question: the input to scoring."""
 
     candidates: list[SourceRef] = field(default_factory=list)  # fused results, pre-rerank
-    reranked: list[SourceRef] = field(default_factory=list)  # what an answer is built from
+    reranked: list[SourceRef] = field(default_factory=list)  # what retrieval returned
+    # Chunk ids behind each answer source (hit + neighbours) when context was expanded.
+    context: list[list[str]] = field(default_factory=list)
     status: str | None = None  # pipeline status; None in retrieval-only runs
     answer: str = ""
     cited: list[SourceRef] = field(default_factory=list)

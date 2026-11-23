@@ -147,6 +147,7 @@ class PipelineRunner:
         if record is not None:  # None only when the input guard refused the question
             observation.grade = record.grade
             observation.latency_ms = record.latency_ms
+            observation.context = record.context_chunks
             try:
                 observation.candidates = await self._lookup.refs(
                     [r.chunk_id for r in record.retrieved]

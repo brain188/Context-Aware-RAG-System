@@ -56,6 +56,10 @@ class QueryLogRecord(BaseModel):
     # The search query the answer's chunks came from, when a rewrite was adopted.
     search_query: str | None = None
     retried_without_filters: bool = False
+    # Chunk ids behind each answer source, in reading order (hit + neighbours), and their
+    # estimated tokens; empty when context expansion is off or nothing was generated.
+    context_chunks: list[list[str]] = Field(default_factory=list)
+    context_tokens: int | None = None
     grounding: str | None = None  # output guard verdict
     status: str = "incomplete"  # answered | low_confidence | not_covered | error | cancelled
     citations: list[str] = Field(default_factory=list)  # cited chunk ids

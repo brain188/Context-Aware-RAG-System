@@ -4,6 +4,8 @@ Splits overlong sections into sub-chunks with overlap; accumulates small
 sections until they reach the configured minimum. Every emitted Chunk carries
 complete ChunkMetadata (book, chapter, section, page range, source_path, hash).
 The table of contents and the index are not chunked (see _NAVIGATION_CHAPTERS).
+Each chunk records its section (section_id) and its position in the book
+(chunk_index), so the app can add a hit's neighbours to the answer context.
 
 Sizes are counted with the embedding model's own tokenizer, not a generic one:
 the model silently truncates past EMBEDDING_MAX_TOKENS, and generic counts
@@ -157,11 +159,18 @@ def _assert_fits_model(chunks: list[Chunk], limit: int) -> None:
             )
 
 
+def section_id(source_path: str, ordinal: int, section: StructuredSection) -> str:
+    """Stable id of the *ordinal*-th section of a book (titles repeat, e.g. "Summary")."""
+    key = f"{source_path}{ordinal}{section.chapter}{section.section}"
+    return _sha256(key)[:16]
+
+
 def _make_chunk(
     text: str,
     section: StructuredSection,
     doc: ParsedDocument,
     pages: tuple[int, int] | None = None,
+    sid: str | None = None,
 ) -> Chunk:
     """Build a single Chunk with complete ChunkMetadata (pages default to the section's)."""
     page_start, page_end = pages or (section.page_start, section.page_end)
@@ -173,6 +182,7 @@ def _make_chunk(
         page_end=page_end,
         source_path=doc.source_path,
         content_hash=_sha256(text),
+        section_id=sid,
     )
     return Chunk(text=text, metadata=metadata)
 
@@ -217,6 +227,7 @@ def chunk_document(doc: ParsedDocument) -> list[Chunk]:
     # Buffer for accumulating small sections
     buf_text: str = ""
     buf_section: StructuredSection | None = None
+    buf_sid: str | None = None  # a merged run is one section for context expansion
 
     def flush_buffer() -> None:
         nonlocal buf_text, buf_section
@@ -224,12 +235,12 @@ def chunk_document(doc: ParsedDocument) -> list[Chunk]:
             for sub in _split_by_tokens(buf_text.strip(), max_tokens, overlap_tokens):
                 sub = sub.strip()
                 if sub:
-                    chunks.append(_make_chunk(sub, buf_section, doc))
+                    chunks.append(_make_chunk(sub, buf_section, doc, sid=buf_sid))
         buf_text = ""
         buf_section = None
 
     skipped_navigation = 0
-    for section in doc.sections:
+    for ordinal, section in enumerate(doc.sections):
         text = section.text.strip()
         if not text:
             continue
@@ -242,6 +253,7 @@ def chunk_document(doc: ParsedDocument) -> list[Chunk]:
             flush_buffer()  # a chunk never straddles two chapters
 
         count = _count_tokens(text)
+        sid = section_id(doc.source_path, ordinal, section)
 
         if count > max_tokens:
             # Flush any buffered small section first, then split the overlong one.
@@ -252,20 +264,20 @@ def chunk_document(doc: ParsedDocument) -> list[Chunk]:
                 if sub:  # keep a short tail: dropping it would lose the section's last words
                     first = lead + start + len(window) - len(window.lstrip())
                     pages = _pages_of(section, first, first + len(sub))
-                    chunks.append(_make_chunk(sub, section, doc, pages))
+                    chunks.append(_make_chunk(sub, section, doc, pages, sid))
 
         elif count >= min_tokens:
             # Section is within bounds — flush buffer then emit
             flush_buffer()
             chunks.append(
-                _make_chunk(text, section, doc, _pages_of(section, lead, lead + len(text)))
+                _make_chunk(text, section, doc, _pages_of(section, lead, lead + len(text)), sid)
             )
 
         else:
             # Too small: accumulate. The merged chunk keeps the first section's labels
             # but its page range covers every merged section.
             if buf_section is None:
-                buf_text, buf_section = text, section
+                buf_text, buf_section, buf_sid = text, section, sid
             else:
                 buf_text += "\n\n" + text
                 buf_section = replace(
@@ -279,6 +291,8 @@ def chunk_document(doc: ParsedDocument) -> list[Chunk]:
     flush_buffer()
 
     _assert_fits_model(chunks, settings.chunk_max_tokens)
+    for index, chunk in enumerate(chunks):  # reading order, for neighbour lookups
+        chunk.metadata.chunk_index = index
 
     elapsed = time.perf_counter() - start_time
     logger.info(
