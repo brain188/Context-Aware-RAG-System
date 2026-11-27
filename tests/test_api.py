@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
-from conftest import CHUNK_IDS, FakeLLM, build_test_services, make_settings
+from conftest import CHUNK_IDS, FakeLLM, build_test_services, make_settings, sqlite_database
 
 
 def _client(
@@ -138,6 +138,28 @@ class TestHealth:
             )
             response = client.get("/health")
         assert response.status_code == 503 and response.json()["status"] == "unhealthy"
+
+    def test_no_metadata_store_is_not_reported(self, client: TestClient) -> None:
+        assert client.get("/health").json()["database"] is None
+
+    def test_reachable_metadata_store_is_healthy(
+        self, tmp_path: Path, settings: Settings, llm: FakeLLM
+    ) -> None:
+        with _client(settings, llm) as client:
+            client.app.state.services.database = sqlite_database(tmp_path / "m.db", settings)
+            body = client.get("/health").json()
+        assert body["status"] == "healthy" and body["database"]["healthy"] is True
+
+    def test_metadata_store_down_is_degraded_not_unhealthy(
+        self, tmp_path: Path, settings: Settings, llm: FakeLLM
+    ) -> None:
+        unreachable = tmp_path / "no-such-dir" / "m.db"
+        with _client(settings, llm) as client:
+            client.app.state.services.database = sqlite_database(unreachable, settings)
+            response = client.get("/health")
+        body = response.json()
+        assert response.status_code == 200 and body["status"] == "degraded"
+        assert body["database"]["healthy"] is False
 
     def test_liveness(self, client: TestClient) -> None:
         assert client.get("/health/live").json() == {"status": "alive"}

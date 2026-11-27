@@ -15,6 +15,7 @@ from typing import Literal, Protocol, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from app.config import LLMProviderName, ThinkingLevelName, get_logger
+from app.llm.usage import usage_ledger
 
 logger = get_logger("app.llm")
 
@@ -84,7 +85,11 @@ class LLMResult:
 
 
 def log_result(kind: str, result: LLMResult, request_id: str) -> None:
-    """One INFO line per provider call: model, tokens, stop reason, latency."""
+    """One INFO line per provider call: model, tokens, stop reason, latency.
+
+    Also counts the call's tokens toward its request in the usage ledger.
+    """
+    usage_ledger.add(request_id, result.model, result.input_tokens, result.output_tokens)
     logger.info(
         "LLM %s: model=%s in_tokens=%s out_tokens=%s stop=%s latency_ms=%.0f",
         kind,

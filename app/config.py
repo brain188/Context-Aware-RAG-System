@@ -23,6 +23,18 @@ LLMProviderName = Literal["gemini", "groq", "anthropic", "ollama"]
 ThinkingLevelName = Literal["minimal", "low", "medium", "high"]
 
 
+def normalize_database_url(url: str) -> str:
+    """Give a plain Postgres URL the async driver the app uses (asyncpg).
+
+    Hosting providers hand out postgres:// or postgresql:// URLs; SQLAlchemy reads
+    both as the sync psycopg2 driver, which the async engine cannot use.
+    """
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+asyncpg://" + url[len(prefix) :]
+    return url
+
+
 class Settings(BaseSettings):
     """All application configuration, loaded from environment variables.
 
@@ -175,6 +187,19 @@ class Settings(BaseSettings):
     query_log_max_bytes: int = 10_000_000
     query_log_backup_count: int = 5
 
+    # --- Metadata store (PostgreSQL; app/db/, schema in migrations/) ---
+    # SQLAlchemy async URL. A plain postgres:// or postgresql:// URL is read as asyncpg.
+    # None = no metadata store: queries are logged to the JSONL file only.
+    database_url: str | None = None
+    database_pool_size: int = 5
+    database_max_overflow: int = 5
+    # Connect, statement and pool-checkout timeout. Query rows are written in the
+    # background, so a slow or unreachable database delays log rows, never answers.
+    database_timeout_seconds: float = 5.0
+    # Query records waiting for the database writer; when it is full, new records are
+    # dropped from the database (with a WARNING) and kept in the JSONL file only.
+    query_log_db_queue_size: int = 1000
+
     # --- API runtime ---
     # POST /api/ingest only reads PDFs inside this folder.
     ingest_books_dir: Path = _ROOT / "books"
@@ -201,6 +226,16 @@ class Settings(BaseSettings):
         header and warn about insecure transport; local Qdrant wants no key.
         """
         return v or None
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _async_database_url(cls, v: object) -> object:
+        """Blank means no database; plain Postgres URLs get the asyncpg driver."""
+        if v is None or v == "":
+            return None
+        if isinstance(v, str):
+            return normalize_database_url(v)
+        return v
 
     @field_validator(
         "gemini_api_key",

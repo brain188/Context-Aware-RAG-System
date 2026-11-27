@@ -235,6 +235,8 @@ class HealthResponse(BaseModel):
     qdrant: DependencyStatus
     redis: DependencyStatus
     embedding_model: DependencyStatus
+    # Metadata store (query log rows); None when DATABASE_URL is not configured.
+    database: DependencyStatus | None = None
 
 
 # ---------------------------------------------------------------------------

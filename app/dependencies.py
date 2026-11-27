@@ -12,6 +12,8 @@ from qdrant_client import AsyncQdrantClient
 from redis.asyncio import Redis
 
 from app.config import Settings, get_logger
+from app.db.engine import Database, create_database
+from app.db.repositories import QueryLogRepository
 from app.llm import LLMFactory
 from app.retrieval.grader import RetrievalGrader
 from app.retrieval.query_rewriter import SearchQueryRewriter
@@ -25,7 +27,12 @@ from app.services.generator import AnswerGenerator
 from app.services.index_version import IndexVersionProvider
 from app.services.ingest_jobs import IngestJobManager, load_pipeline_runner
 from app.services.library import LibraryCatalog
-from app.services.query_logger import JsonlQueryLog, QueryLogSink
+from app.services.query_logger import (
+    DatabaseQueryLog,
+    FanoutQueryLog,
+    JsonlQueryLog,
+    QueryLogSink,
+)
 from app.services.rag_pipeline import RagPipeline
 from app.services.context_expander import ContextExpander
 from app.services.retrieval_stage import RetrievalStage
@@ -49,6 +56,7 @@ class Services:
     ingest_jobs: IngestJobManager
     query_log: QueryLogSink
     llms: LLMFactory | None = None  # owns the LLM clients; tests inject fakes instead
+    database: Database | None = None  # metadata store; None when DATABASE_URL is unset
 
     async def aclose(self) -> None:
         """Release network clients and flush the query log."""
@@ -56,13 +64,18 @@ class Services:
         await self.redis.aclose()
         if self.llms is not None:
             await self.llms.aclose()
-        self.query_log.close()
+        # The query log first: it saves its queued rows through the database.
+        await self.query_log.aclose()
+        if self.database is not None:
+            await self.database.aclose()
 
 
 def build_services(settings: Settings, query_log: QueryLogSink | None = None) -> Services:
     """Wire the production services from settings (no network calls yet).
 
-    *query_log* replaces the JSONL query log (the eval harness captures records).
+    *query_log* replaces the default query log, which writes to the JSONL file and, when
+    DATABASE_URL is set, to Postgres (the eval harness passes its own, so eval runs never
+    land in the production query table).
     """
     qdrant = AsyncQdrantClient(
         url=settings.qdrant_url,
@@ -77,8 +90,12 @@ def build_services(settings: Settings, query_log: QueryLogSink | None = None) ->
 
     catalog = LibraryCatalog(qdrant, settings)
     cache = SemanticCache(qdrant, redis, settings, CacheMatcher(fast_llm, settings))
+    database = create_database(settings)
     if query_log is None:
         query_log = JsonlQueryLog(settings)
+        if database is not None:
+            db_log = DatabaseQueryLog(QueryLogRepository(database.sessions), settings)
+            query_log = FanoutQueryLog(query_log, db_log)
     retrieval = RetrievalStage(
         HybridRetriever(qdrant, embedder, BM25SparseEncoder(settings), settings),
         Reranker(scorer, settings),
@@ -121,6 +138,7 @@ def build_services(settings: Settings, query_log: QueryLogSink | None = None) ->
         ingest_jobs=ingest_jobs,
         query_log=query_log,
         llms=llms,
+        database=database,
     )
 
 

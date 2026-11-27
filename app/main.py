@@ -5,6 +5,7 @@ No business logic here, and nothing runs at import: settings are read and
 services built in the lifespan hook.
 """
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -15,6 +16,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.config import Settings, get_logger, get_settings
+from app.db.engine import Database
 from app.dependencies import Services, build_services, warm_models
 from app.errors import MAPPED_EXCEPTIONS, error_response
 from app.middleware import RequestIdMiddleware
@@ -73,6 +75,26 @@ def _register_exception_handlers(app: FastAPI) -> None:
         app.add_exception_handler(exc_type, _mapped)
 
 
+async def _report_database(database: Database | None, timeout: float) -> None:
+    """Log whether the metadata store answers. Never fails startup: it is not on the
+    answer path, and the query log keeps the JSONL file while it is down."""
+    if database is None:
+        logger.info("Metadata store: off (DATABASE_URL unset); query log is JSONL only.")
+        return
+    try:
+        await asyncio.wait_for(database.ping(), timeout=timeout)
+    except Exception as exc:
+        logger.warning(
+            "Metadata store %s unreachable (%s: %s); answers still work, but query rows "
+            "are not saved until it is back. Is it running, and migrated (make migrate)?",
+            database.display_url,
+            type(exc).__name__,
+            exc,
+        )
+        return
+    logger.info("Metadata store: %s", database.display_url)
+
+
 def create_app(settings: Settings | None = None, services: Services | None = None) -> FastAPI:
     """Build the API. Pass *services* (and *settings*) to run against fakes in tests."""
 
@@ -88,6 +110,8 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             if owned:
                 await app.state.services.aclose()
             raise
+        if owned:
+            await _report_database(app.state.services.database, resolved.health_timeout_seconds)
         if owned and resolved.warm_models_on_startup:
             await warm_models(app.state.services)
         logger.info(

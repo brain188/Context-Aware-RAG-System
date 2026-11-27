@@ -259,7 +259,7 @@ async def test_grader_max_retries_zero_disables_the_rewrite(
     services = await build_test_services(make_settings(tmp_path, grader_max_retries=0), llm, redis)
     llm.grades = ['{"grade": "ambiguous", "reason": "partial"}']
     _, answer = await _ask(services, "What is the KL divergence?")
-    services.query_log.close()
+    await services.query_log.aclose()
     assert answer.status == "low_confidence"
     assert llm.calls == ["grade", "answer"]
 
@@ -271,7 +271,7 @@ async def test_v1_prompts_have_no_rewrite_and_answer_as_before(
     services = await build_test_services(make_settings(tmp_path, prompt_version="v1"), llm, redis)
     llm.grades = ['{"grade": "ambiguous", "reason": "partial"}']
     _, answer = await _ask(services, "What is the KL divergence?")
-    services.query_log.close()
+    await services.query_log.aclose()
     assert answer.status == "low_confidence"
     assert "search_rewrite" not in llm.calls
 

@@ -113,9 +113,9 @@ class CapturingQueryLog:
         """The record written for *request_id*, removed from memory."""
         return self._records.pop(request_id, None)
 
-    def close(self) -> None:
+    async def aclose(self) -> None:
         if self._forward is not None:
-            self._forward.close()
+            await self._forward.aclose()
 
 
 class PipelineRunner:

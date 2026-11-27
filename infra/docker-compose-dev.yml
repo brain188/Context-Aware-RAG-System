@@ -1,7 +1,9 @@
-# Local dev backing services: vector store + cache, plus the API behind a profile.
+# Local dev backing services: vector store, cache, metadata store, plus the API behind a profile.
 # Usage (from repo root):
-#   docker compose -f infra/docker-compose-dev.yml up -d                  # Qdrant + Redis
+#   docker compose -f infra/docker-compose-dev.yml up -d                  # Qdrant + Redis + Postgres
+#   docker compose -f infra/docker-compose-dev.yml up -d postgres         # just Postgres
 #   docker compose -f infra/docker-compose-dev.yml --profile app up -d    # + API with hot reload
+# The API container applies database migrations before it starts.
 name: rag-dev
 
 services:
@@ -16,19 +18,45 @@ services:
       # Service names, not localhost, inside the compose network.
       QDRANT_URL: http://qdrant:6333
       REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgresql+asyncpg://rag:rag@postgres:5432/rag
     ports:
       - "8000:8000"
     volumes:
       - ../app:/srv/app:ro            # hot reload from the working tree
+      - ../migrations:/srv/migrations:ro
       - ../data:/srv/data             # query log
       - hf_cache:/home/app/.cache/huggingface   # keep downloaded models across rebuilds
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000",
-              "--reload", "--reload-dir", "/srv/app"]
+    # Migrate first: the app writes query rows to tables the migrations create.
+    command: ["sh", "-c", "python -m alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /srv/app"]
     depends_on:
       qdrant:
         condition: service_healthy
       redis:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    # Metadata store: sources, ingestion runs, index versions, query logs, feedback.
+    image: postgres:18.1-alpine
+    container_name: rag-postgres
+    restart: unless-stopped
+    ports:
+      # 5433 on the host: a locally installed PostgreSQL usually holds 5432. Host-side
+      # DATABASE_URL: postgresql+asyncpg://rag:rag@localhost:5433/rag
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: rag   # dev only; prod reads a secret (TASKLIST 1.9 / Phase 5)
+      POSTGRES_DB: rag
+    volumes:
+      # Postgres 18 images keep data under /var/lib/postgresql/<major>/docker.
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rag -d rag"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
   qdrant:
     # >= v1.16 required (parameterized RRF in hybrid queries); keep in step with qdrant-client.
@@ -70,4 +98,5 @@ services:
 volumes:
   qdrant_storage:
   redis_data:
+  postgres_data:
   hf_cache:

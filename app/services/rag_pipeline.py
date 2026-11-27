@@ -21,6 +21,7 @@ from pydantic import BaseModel
 from app.config import Settings, get_logger
 from app.guardrails.input_guard import screen_question
 from app.guardrails.output_guard import GroundingGate
+from app.llm.usage import usage_ledger
 from app.models import Answer, AnswerStatus, Citation, QueryRequest, RetrievalFilter
 from app.prompts import NOT_COVERED_MESSAGE
 from app.retrieval.filters import filter_from_request, is_unfiltered
@@ -129,6 +130,7 @@ class RagPipeline:
             model=self._llm_model,
         )
         start = time.perf_counter()
+        usage_ledger.open(query.request_id)
         try:
             async for event in self._run(query, record):
                 yield event
@@ -140,6 +142,7 @@ class RagPipeline:
             if record.status == "incomplete":
                 record.status = "cancelled"  # the client went away mid-stream
             record.latency_ms["total"] = round((time.perf_counter() - start) * 1000, 1)
+            record.llm_usage = usage_ledger.close(query.request_id)
             self._write_log(record)
 
     async def _run(
@@ -261,6 +264,7 @@ class RagPipeline:
     ) -> AnswerEvent:
         record.status = answer.status
         record.citations = [c.chunk_id for c in answer.citations]
+        record.answer = answer.text
         turn = Turn(question=query.question, answer=answer.text)
         await self._conversations.append(query.session_id, turn, query.request_id)
         return AnswerEvent(answer=answer)
@@ -277,7 +281,8 @@ class RagPipeline:
         )
         try:
             self._query_log.write(record)
-        except OSError as exc:
+        except Exception as exc:
+            # The answer has already streamed; a logging fault must not turn it into an error.
             logger.error(
                 "Could not write query log record: %s", exc, extra={"request_id": record.request_id}
             )

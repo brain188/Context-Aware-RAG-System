@@ -21,6 +21,10 @@ RUN useradd --create-home --uid 1000 app \
     && mkdir -p /srv/data \
     && chown app:app /srv/data
 COPY --chown=app:app app/ ./app/
+# Migrations ship with the image so a container can bring its database up to date
+# (`python -m alembic upgrade head`; dev compose does it before starting the API).
+COPY --chown=app:app alembic.ini ./
+COPY --chown=app:app migrations/ ./migrations/
 USER app
 
 EXPOSE 8000

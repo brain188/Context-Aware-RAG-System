@@ -26,7 +26,8 @@ query → input guard → follow-up rewrite → semantic cache → hybrid retrie
 Answers come only from retrieved chunks. The model cites sources inline (`[S1]`), and the
 output guard holds the stream back until the answer cites a real source. An answer with
 no valid citation is replaced with "This is not covered in your library."
-Every query writes one record to `data/query_log.jsonl`.
+Every query writes one record to `data/query_log.jsonl` and, when `DATABASE_URL` is set,
+one row to the Postgres `query_logs` table (see [Metadata store](#metadata-store-postgresql)).
 
 Ingestion is **offline and deploys independently** of the serving app. `ChunkMetadata`
 in `app/models.py` is the frozen contract between the two halves — changing it requires
@@ -39,6 +40,7 @@ app/         FastAPI service: config, schemas, retrieval, generation, routes
 pipeline/    Offline ingestion: PDF → structured, deduplicated, embedded chunks
 evaluation/  Question set, metrics, eval runner, dated reports
 infra/       Docker Compose stacks and the environment contract
+migrations/  Alembic migrations for the Postgres metadata store (app/db/)
 frontend/    Streamlit UI (talks to the API over HTTP only)
 tests/       Unit + integration tests (Qdrant local mode, fakeredis, fake models)
 ```
@@ -148,7 +150,8 @@ on, as bge recommends. The reranker hides most embedder differences; a dense-onl
 ## Running the API and UI
 
 ```bash
-docker compose -f infra/docker-compose-dev.yml up -d      # Qdrant + Redis
+docker compose -f infra/docker-compose-dev.yml up -d      # Qdrant + Redis + Postgres
+make migrate                                               # or: python -m alembic upgrade head
 uvicorn app.main:app --reload                              # API on :8000 (docs at /docs)
 streamlit run frontend/streamlit_app.py                    # UI on :8501
 ```
@@ -162,7 +165,52 @@ Or run the API in Docker too: `docker compose -f infra/docker-compose-dev.yml --
 | `GET /api/library` | Indexed books and chapters |
 | `GET /api/chunks/{id}` | A cited chunk's stored text, for checking a citation |
 | `POST /api/ingest`, `GET /api/ingest/{job}` | Ingest a PDF from `books/` in the background |
-| `GET /health`, `GET /health/live` | Readiness (Qdrant, Redis, embedding model) and liveness |
+| `GET /health`, `GET /health/live` | Readiness (Qdrant, Redis, embedding model, Postgres) and liveness |
+
+### Metadata store (PostgreSQL)
+
+`app/db/` holds the tables (`orm.py`), an async engine (`engine.py`) and one repository per
+table group; services never write SQL. Tables: `sources`, `ingestion_runs`,
+`index_versions` (filled from TASKLIST 1.4), `query_logs` and `feedback` (route in 1.7).
+
+- **Query rows never slow or break an answer.** The pipeline hands each record to a
+  background writer with a bounded queue. If Postgres is slow or down, rows are late or
+  dropped (with a WARNING), and the JSONL file still has every record.
+- **Each row has what is needed to judge the query.** That is the question and its
+  rewrites, the chunk ids with fused and reranked scores, the grade, the answer and its
+  citations, per-stage latency, and the prompt and model versions. It also has the LLM
+  calls and tokens, summed per model (`llm_usage`). `cost_usd` stays empty until prices
+  are configured (TASKLIST 4.8).
+- **Schema changes go through Alembic.** Edit `app/db/orm.py`, run
+  `make migration m="what changed"`, review the file it writes, then run `make migrate`.
+  `tests/test_migrations.py` fails if the ORM and the migrations disagree.
+- **Without Docker**, point `DATABASE_URL` at any Postgres, for example the Windows
+  install on port 5432: `postgresql+asyncpg://postgres:<password>@localhost:5432/rag`.
+  Create the `rag` database first. Leave `DATABASE_URL` blank to run without a database.
+
+The 20 queries most worth adding to the eval set come first in this list. Thumbs-down
+queries lead, then "not covered", then "low confidence", then the lowest top rerank
+score:
+
+```bash
+python -m evaluation.worst_queries                      # or: make worst-queries
+python -m evaluation.worst_queries --limit 50 --jsonl data/eval_candidates.jsonl
+```
+
+The same list in plain SQL (psql, a notebook):
+
+```sql
+SELECT q.created_at, q.status, q.top_score, f.rating, q.question
+FROM query_logs q
+LEFT JOIN (SELECT request_id, min(rating) AS rating FROM feedback GROUP BY request_id) f
+       USING (request_id)
+WHERE q.status IN ('answered', 'low_confidence', 'not_covered')
+ORDER BY coalesce(f.rating, 0),
+         CASE q.status WHEN 'not_covered' THEN 0 WHEN 'low_confidence' THEN 1 ELSE 2 END,
+         q.top_score ASC NULLS LAST,
+         q.created_at DESC
+LIMIT 20;
+```
 
 ## Evaluation
 
@@ -254,7 +302,7 @@ Each query log record has `cache_similarity` and `cache_match` (`exact`, `verifi
 ## Development
 
 ```bash
-pytest -q                                          # tests
+pytest -q                                          # tests (SQLite stands in for Postgres)
 ruff check .                                       # lint + import order
 black --line-length 100 app pipeline tests evaluation frontend
 ```

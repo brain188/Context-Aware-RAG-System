@@ -21,6 +21,11 @@ FlagEmbedding                   # bge-reranker cross-encoder
 qdrant-client
 redis
 
+# Metadata store (PostgreSQL): async ORM, driver, migrations
+sqlalchemy[asyncio]
+asyncpg
+alembic
+
 # LLM (app/llm/: Gemini default; Groq fallback + judge and Ollama private mode over httpx;
 # Claude optional)
 google-genai          # Gemini API client
@@ -37,5 +42,6 @@ streamlit
 pytest
 pytest-asyncio
 fakeredis           # in-memory Redis for service/API tests
+aiosqlite           # SQLite stand-in for Postgres in repository and migration tests
 ruff                # lint + format
 black

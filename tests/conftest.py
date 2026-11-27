@@ -17,6 +17,8 @@ from fakeredis import FakeAsyncRedis, FakeServer
 from qdrant_client import AsyncQdrantClient
 
 from app.config import Settings
+from app.db.engine import Database, build_engine
+from app.db.orm import Base
 from app.dependencies import Services
 from app.llm import LLMError, LLMResult
 from app.llm.base import T, parse_structured
@@ -263,6 +265,19 @@ async def build_test_services(
     )
 
 
+def sqlite_database(path: Path, settings: Settings) -> Database:
+    """A metadata store on a SQLite file (Postgres stand-in); no tables yet."""
+    return Database(build_engine(f"sqlite+aiosqlite:///{path.as_posix()}", settings))
+
+
+async def metadata_store(path: Path, settings: Settings) -> Database:
+    """sqlite_database() with every table created from the ORM."""
+    database = sqlite_database(path, settings)
+    async with database.engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    return database
+
+
 @pytest.fixture(autouse=True)
 def _llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin the LLM settings: env vars beat infra/.env, so a developer's providers and keys
@@ -297,4 +312,4 @@ def redis(redis_server: FakeServer) -> FakeAsyncRedis:
 async def services(settings: Settings, llm: FakeLLM, redis: FakeAsyncRedis) -> Services:
     built = await build_test_services(settings, llm, redis)
     yield built
-    built.query_log.close()
+    await built.query_log.aclose()
