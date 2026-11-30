@@ -349,6 +349,7 @@ class TestPipelineWritesQueryRows:
             "fast-model": {"calls": 1, "input_tokens": 120, "output_tokens": 15}
         }
         assert kl.total_latency_ms is not None and kl.session_hash is not None
+        assert kl.index_collection == settings.qdrant_collection  # the build that answered
         assert qg.status == "not_covered" and qg.llm_calls == 0  # rerank floor: no LLM call
         records = [json.loads(line) for line in settings.query_log_path.read_text().splitlines()]
         assert records[0]["llm_usage"]["fast-model"]["calls"] == 1  # JSONL has it too

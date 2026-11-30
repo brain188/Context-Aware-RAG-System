@@ -11,7 +11,7 @@ from qdrant_client.models import PointStruct, SparseVector
 
 from app.config import Settings
 from app.retrieval.sparse_encoder import BM25SparseEncoder
-from app.services.index_version import embedder_stamp, index_stamp, sparse_stamp_problems
+from app.services.index_version import embedder_stamp, sparse_stamp, sparse_stamp_problems
 from pipeline.reindex_sparse import reindex_sparse
 from pipeline.vector_store import CollectionSchemaError, collection_schema, ensure_collection
 
@@ -84,7 +84,8 @@ class TestReindexSparse:
         settings = _settings()
         client = _old_index(settings, {"a": ("1 Intro", "some words")})
         reindex_sparse(client, settings)
-        assert _metadata(client, settings) == index_stamp(settings)
+        # The embedder stamp it had, plus the keyword one; chunking is not its business.
+        assert _metadata(client, settings) == {**embedder_stamp(settings), **sparse_stamp(settings)}
         assert sparse_stamp_problems(_metadata(client, settings), settings) == []
         ensure_collection(client, settings)  # no longer refused
 

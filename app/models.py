@@ -17,6 +17,12 @@ from pydantic import BaseModel, Field, model_validator
 # ---------------------------------------------------------------------------
 
 
+# Version of what a chunk is: ChunkMetadata's fields and the chunker's output. Bump it on
+# any change to either; the pipeline then refuses to add chunks to an index built with
+# another version, so old and new chunks never mix (build a new index version instead).
+CHUNK_SCHEMA_VERSION = 1
+
+
 class ChunkMetadata(BaseModel):
     """Metadata attached to every chunk — written by the pipeline, read by retrieval."""
 

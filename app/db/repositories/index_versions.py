@@ -1,6 +1,7 @@
 """index_versions: one row per vector-index build."""
 
 from datetime import datetime, timezone
+from typing import Any
 
 from sqlalchemy import select, update
 
@@ -26,6 +27,8 @@ class IndexVersionRepository:
         schema_version: int,
         point_count: int | None = None,
         status: IndexStatus = "building",
+        config: dict[str, Any] | None = None,
+        books: list[dict[str, Any]] | None = None,
     ) -> IndexVersion:
         """Record a new build.
 
@@ -42,10 +45,26 @@ class IndexVersionRepository:
             schema_version=schema_version,
             point_count=point_count,
             status=status,
+            config=config or {},
+            books=books or [],
         )
         async with self._sessions.begin() as session:
             session.add(row)
         return row
+
+    async def upsert(self, version: str, **fields: Any) -> None:
+        """Record *version* with *fields* (IndexVersion columns), or update the row it has.
+
+        The index registry mirrors Qdrant here, so the same build can be written again
+        after the database was down, or when its status or book list changes.
+        """
+        async with self._sessions.begin() as session:
+            row = await session.scalar(select(IndexVersion).where(IndexVersion.version == version))
+            if row is None:
+                session.add(IndexVersion(version=version, **fields))
+                return
+            for name, value in fields.items():
+                setattr(row, name, value)
 
     async def get(self, version: str) -> IndexVersion | None:
         async with self._sessions() as session:

@@ -4,12 +4,17 @@ Each point carries two named vectors: a dense embedding for semantic search and
 a BM25 sparse vector for keyword search (Qdrant applies IDF at query time).
 The app's HybridRetriever queries both in one call, so the schema here is a
 contract: vector names come from Settings and must match on both sides.
+
+Functions here act on settings.qdrant_collection as a real collection (one index
+build). Callers that start from the alias resolve it first: resolve_collection(),
+or pipeline/index_registry.write_target() for ingest.
 """
 
 from app.config import Settings, get_logger
 from app.models import Chunk
 from app.retrieval.sparse_encoder import BM25SparseEncoder
 from app.services.index_version import (
+    chunking_stamp_problems,
     embedder_stamp,
     index_stamp,
     sparse_stamp_problems,
@@ -56,6 +61,12 @@ def get_client(settings: Settings) -> QdrantClient:
         api_key=settings.qdrant_api_key,
         timeout=settings.qdrant_timeout_seconds,
     )
+
+
+def resolve_collection(client: QdrantClient, name: str) -> str:
+    """The collection *name* points at when it is an alias, else *name* itself."""
+    aliases = client.get_aliases().aliases
+    return next((a.collection_name for a in aliases if a.alias_name == name), name)
 
 
 def collection_schema(
@@ -108,7 +119,8 @@ def ensure_collection(client: QdrantClient, settings: Settings) -> None:
         CollectionSchemaError: if the existing collection has a different schema
             (e.g. created before sparse vectors were added), was written by a
             different embedding model, or holds keyword vectors from another
-            tokenizer or BM25 settings (mixing them in one index skews scores).
+            tokenizer or BM25 settings (mixing them in one index skews scores), or
+            holds chunks cut with other chunk sizes or another chunk schema version.
     """
     name = settings.qdrant_collection
     if not client.collection_exists(name):
@@ -146,6 +158,14 @@ def ensure_collection(client: QdrantClient, settings: Settings) -> None:
                 f"Collection '{name}' has keyword vectors from another encoder: "
                 f"{'; '.join(sparse_problems)}. Run `python -m pipeline.reindex_sparse` "
                 "(no re-embedding), then ingest."
+            )
+        chunking_problems = chunking_stamp_problems(info.config.metadata or {}, settings)
+        if chunking_problems:
+            raise CollectionSchemaError(
+                f"Collection '{name}' holds chunks cut another way: "
+                f"{'; '.join(chunking_problems)}. Chunks of two kinds in one index would mix; "
+                "build a new index version with every book instead: "
+                "`python -m pipeline.index_registry build`."
             )
     _ensure_payload_indexes(client, name)
 

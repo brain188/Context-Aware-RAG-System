@@ -8,6 +8,11 @@ Idempotent per book: re-ingesting a book upserts the new chunks, then deletes
 the book's older points (keyed on source_path or title), so chunks are never
 duplicated and a failed upload leaves the previous version queryable.
 
+A book goes into the index build the app is serving (the collection behind the
+QDRANT_COLLECTION alias), unless a build is named: pipeline/index_registry.py
+names a new one when it rebuilds every book. Either way the build records the
+book (title, path, file sha256, chunk count) in its metadata.
+
 CLI usage (run from the project root):
     python -m pipeline.ingest --path /books/prml.pdf --title "PRML"
     python -m pipeline.ingest --path /books/           # ingest all PDFs in folder
@@ -25,6 +30,7 @@ from pipeline.deduplicator import deduplicate
 from pipeline.embedder import embed_chunks
 from pipeline.extractors.pdf_extractor import extract_pdf
 from pipeline.extractors.structure_parser import parse_structure
+from pipeline.index_registry import file_sha256, mirror_build, record_book, write_target
 from pipeline.preprocessor import preprocess_document
 from pipeline.vector_store import delete_book_chunks, ensure_collection, get_client, upsert_chunks
 
@@ -36,16 +42,21 @@ logger = get_logger(__name__)
 # ---------------------------------------------------------------------------
 
 
-def ingest_book(pdf_path: str | Path, book_title: str) -> dict:
+def ingest_book(pdf_path: str | Path, book_title: str, *, collection: str | None = None) -> dict:
     """Run the full ingestion pipeline for one PDF book.
 
     Args:
         pdf_path: Path to the PDF file.
         book_title: Human-readable title used as the book metadata key.
+        collection: The index build to write to; None = the one serving queries.
 
     Returns:
         Summary dict: book_title, chunks_indexed, chunks_skipped_duplicate,
-        elapsed_seconds, status ("ok" | "error"), and optional detail.
+        elapsed_seconds, status ("ok" | "error"), collection, and optional detail.
+
+    Raises:
+        CollectionSchemaError: if the build was made with another embedder, BM25
+            tokenizer, or chunking (its chunks would mix with these).
     """
     start = time.perf_counter()
     # Absolute, so CLI and API ingests of the same file share one source_path key.
@@ -55,7 +66,10 @@ def ingest_book(pdf_path: str | Path, book_title: str) -> dict:
     # Connect before the slow embedding step so store/auth/schema problems fail in seconds.
     settings = get_settings()
     client = get_client(settings)
-    ensure_collection(client, settings)
+    target = collection or write_target(client, settings)
+    # Every write below goes to the build itself, never through the alias.
+    build_settings = settings.model_copy(update={"qdrant_collection": target})
+    ensure_collection(client, build_settings)
 
     extracted = extract_pdf(pdf_path)
     parsed = parse_structure(extracted, book_title)
@@ -71,6 +85,7 @@ def ingest_book(pdf_path: str | Path, book_title: str) -> dict:
             "elapsed_seconds": time.perf_counter() - start,
             "status": "error",
             "detail": "No chunks produced",
+            "collection": target,
         }
 
     total_before_dedup = len(chunks)
@@ -80,13 +95,23 @@ def ingest_book(pdf_path: str | Path, book_title: str) -> dict:
     chunks = embed_chunks(chunks)
 
     # New chunks first, then drop the old ones: a failed upload keeps the previous version.
-    written = upsert_chunks(client, chunks, settings)
-    delete_book_chunks(client, str(pdf_path), book_title, settings, keep_ids=written)
+    written = upsert_chunks(client, chunks, build_settings)
+    delete_book_chunks(client, str(pdf_path), book_title, build_settings, keep_ids=written)
+    book = {
+        "title": book_title,
+        "source_path": str(pdf_path),
+        "sha256": file_sha256(pdf_path),
+        "chunks": len(written),
+    }
+    record_book(client, target, book)
+    if collection is None:
+        mirror_build(client, settings, target)  # a full build mirrors itself when it ends
 
     elapsed = time.perf_counter() - start
     logger.info(
-        "Ingest complete: book='%s' chunks=%d skipped=%d elapsed_s=%.1f",
+        "Ingest complete: book='%s' build='%s' chunks=%d skipped=%d elapsed_s=%.1f",
         book_title,
+        target,
         len(chunks),
         skipped,
         elapsed,
@@ -97,6 +122,7 @@ def ingest_book(pdf_path: str | Path, book_title: str) -> dict:
         "chunks_skipped_duplicate": skipped,
         "elapsed_seconds": elapsed,
         "status": "ok",
+        "collection": target,
     }
 
 

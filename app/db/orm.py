@@ -45,7 +45,8 @@ BigId = BigInteger().with_variant(Integer(), "sqlite")
 SourceType = Literal["book", "paper"]
 SourceStatus = Literal["pending", "ingesting", "ingested", "failed", "removed"]
 RunStatus = Literal["running", "succeeded", "failed"]
-IndexStatus = Literal["building", "ready", "active", "retired"]
+# failed: a build that stopped part-way; it is never promoted.
+IndexStatus = Literal["building", "ready", "active", "retired", "failed"]
 # The query statuses RagPipeline writes (QueryLogRecord.status).
 QueryStatus = Literal[
     "answered", "low_confidence", "not_covered", "error", "cancelled", "incomplete"
@@ -149,6 +150,10 @@ class IndexVersion(Base):
     schema_version: Mapped[int] = mapped_column(Integer)
     point_count: Mapped[int | None] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(16), default="building")
+    # The settings the build was made with (embedder, chunking, BM25), to see what two
+    # builds differ in, and the books in it: [{"title", "source_path", "sha256", "chunks"}].
+    config: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    books: Mapped[list[Any]] = mapped_column(default=list)
     created_at: Mapped[datetime] = _created_at()
     promoted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -198,6 +203,8 @@ class QueryLog(Base):
     latency_ms: Mapped[dict[str, Any]] = mapped_column(default=dict)  # per stage + total
     total_latency_ms: Mapped[float | None] = mapped_column(Float)
     index_version: Mapped[str | None] = mapped_column(String(64))
+    # The build that answered (joins index_versions.version).
+    index_collection: Mapped[str | None] = mapped_column(String(128), index=True)
     prompt_version: Mapped[str] = mapped_column(String(16))
     model: Mapped[str] = mapped_column(String(128))  # the generation model
     # Sums over every LLM call of the query; llm_usage splits them per model.

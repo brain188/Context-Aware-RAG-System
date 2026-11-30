@@ -34,7 +34,7 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 
 from pipeline.chunker import model_token_counts
 from pipeline.embedder import EmbeddingLimitError, embed_texts
-from pipeline.vector_store import CollectionSchemaError, get_client
+from pipeline.vector_store import CollectionSchemaError, get_client, resolve_collection
 
 logger = get_logger(__name__)
 
@@ -93,7 +93,8 @@ def verify_index(
         EmbeddingLimitError: from *embed*, if the model reads fewer tokens than configured.
         UnexpectedResponse, ResponseHandlingException: if Qdrant fails.
     """
-    name, dense_name = settings.qdrant_collection, settings.qdrant_dense_vector_name
+    name = resolve_collection(client, settings.qdrant_collection)  # the build behind the alias
+    dense_name = settings.qdrant_dense_vector_name
     if not client.collection_exists(name):
         raise CollectionSchemaError(f"Collection '{name}' does not exist; ingest a book first.")
     info = client.get_collection(name)

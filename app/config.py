@@ -56,7 +56,12 @@ class Settings(BaseSettings):
 
     # --- Vector store (Qdrant) ---
     qdrant_url: str = "http://localhost:6333"
-    qdrant_collection: str = "rag_chunks"
+    # What the app queries: an alias pointing at the live index build (chunks_v1,
+    # chunks_v2, ...), so a rebuild is promoted by moving the alias. A plain collection
+    # name still works, unversioned; `python -m pipeline.index_registry adopt` versions it.
+    qdrant_collection: str = "chunks_active"
+    # Index builds are collections named <prefix><N> (pipeline/index_registry.py).
+    qdrant_collection_prefix: str = "chunks_v"
     qdrant_api_key: str | None = None
     # Client default is 5s — too tight for collection creation on a cold server
     # and for large upsert batches.

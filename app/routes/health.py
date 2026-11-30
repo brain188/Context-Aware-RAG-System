@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Response
 
 from app.dependencies import Services, get_services
 from app.models import DependencyStatus, HealthResponse
+from app.services.index_version import resolve_collection
 
 router = APIRouter(tags=["health"])
 
@@ -34,7 +35,7 @@ async def health(response: Response, services: Services = Depends(get_services))
     timeout = services.settings.health_timeout_seconds
     loop = asyncio.get_running_loop()
     qdrant, redis, model, database = await asyncio.gather(
-        _check(services.qdrant.get_collection(services.settings.qdrant_collection), timeout),
+        _check(_index_build(services), timeout),
         _check(services.redis.ping(), timeout),
         _check(loop.run_in_executor(None, services.embedder.embed_query, "health"), timeout),
         _optional(services.database.ping() if services.database else None, timeout),
@@ -48,6 +49,12 @@ async def health(response: Response, services: Services = Depends(get_services))
     return HealthResponse(
         status=status, qdrant=qdrant, redis=redis, embedding_model=model, database=database
     )
+
+
+async def _index_build(services: Services) -> None:
+    """Fetch the index build's info; the alias is resolved first, as collection calls need."""
+    build = await resolve_collection(services.qdrant, services.settings.qdrant_collection)
+    await services.qdrant.get_collection(build)
 
 
 async def _optional(probe: Awaitable[object] | None, timeout: float) -> DependencyStatus | None:

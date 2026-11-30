@@ -1,26 +1,34 @@
 """Identify the state of the index, so cached answers never outlive it.
 
-The version combines a fingerprint of every setting that shapes vectors or
-answers with the collection's exact point count, which changes whenever a
-book is added, removed, or re-ingested with different chunking. When
-pipeline/index_versioning.py lands, the versioned collection behind the alias
-replaces the point count.
+QDRANT_COLLECTION is normally an alias that pipeline/index_registry.py points at
+one index build (chunks_v1, chunks_v2, ...). The version combines the build the
+alias points at, a fingerprint of every setting that shapes vectors or answers,
+and the build's exact point count (which changes when a book is added, removed
+or re-ingested into it). Promoting or rolling back a build therefore changes
+the version at once, and cached answers from the other build stop matching.
 
 The pipeline also stamps the collection with the embedder that wrote it
 (Qdrant collection metadata); the app refuses to start if its own query
 embedder differs, because mismatched vectors fail silently with bad results.
 It stamps the BM25 tokenizer and settings too; a mismatch there only degrades
 keyword search, so the app warns and `python -m pipeline.reindex_sparse` fixes it.
+The chunking stamp is for the pipeline: it refuses to add chunks cut another way.
+
+Collection-level calls (info, metadata) go to the build itself, resolved from
+the alias; point queries go through the alias, which Qdrant redirects.
 """
 
+import asyncio
 import hashlib
 import json
+from dataclasses import dataclass
 from typing import Any
 
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from app.config import Settings, get_logger
+from app.models import CHUNK_SCHEMA_VERSION
 from app.retrieval.errors import VectorStoreError
 from app.retrieval.sparse_encoder import SPARSE_ENCODER_VERSION
 
@@ -34,6 +42,9 @@ SPARSE_STAMP_KEY = "sparse_encoder"
 SPARSE_STAMP_FIELDS = ("bm25_k1", "bm25_b", "bm25_avg_doc_length")
 # Collections written before the tokenizer was stamped used the first one.
 LEGACY_SPARSE_ENCODER = "bm25-v1"
+# How chunks were cut: one index holds chunks of one kind only.
+CHUNKING_STAMP_FIELDS = ("chunk_min_tokens", "chunk_max_tokens", "chunk_overlap_tokens")
+CHUNK_SCHEMA_KEY = "chunk_schema_version"
 
 _FINGERPRINT_FIELDS = (
     "qdrant_collection",
@@ -85,9 +96,35 @@ def sparse_stamp(settings: Settings) -> dict[str, Any]:
     }
 
 
+def chunking_stamp(settings: Settings) -> dict[str, Any]:
+    """The collection metadata recording how its chunks were cut."""
+    return {
+        CHUNK_SCHEMA_KEY: CHUNK_SCHEMA_VERSION,
+        **{field: getattr(settings, field) for field in CHUNKING_STAMP_FIELDS},
+    }
+
+
+def chunking_stamp_problems(recorded: dict[str, Any], settings: Settings) -> list[str]:
+    """List every way the index's recorded chunking differs from what this code would write.
+
+    Collections written before chunking was stamped record nothing and are not compared.
+    """
+    return [
+        f"index {field}={recorded[field]!r} but this code writes {value!r}"
+        for field, value in chunking_stamp(settings).items()
+        if field in recorded and recorded[field] != value
+    ]
+
+
 def index_stamp(settings: Settings) -> dict[str, Any]:
     """Everything the pipeline records on a collection it writes."""
-    return {**embedder_stamp(settings), **sparse_stamp(settings)}
+    return {**embedder_stamp(settings), **sparse_stamp(settings), **chunking_stamp(settings)}
+
+
+async def resolve_collection(client: AsyncQdrantClient, name: str) -> str:
+    """The collection *name* points at when it is an alias, else *name* itself."""
+    aliases = (await client.get_aliases()).aliases
+    return next((a.collection_name for a in aliases if a.alias_name == name), name)
 
 
 def sparse_stamp_problems(recorded: dict[str, Any], settings: Settings) -> list[str]:
@@ -119,15 +156,25 @@ async def check_index_embedder(client: AsyncQdrantClient, settings: Settings) ->
     Raises:
         IndexMismatchError: if the collection's recorded embedder differs.
     """
-    name = settings.qdrant_collection
+    alias = settings.qdrant_collection
     try:
+        name = await resolve_collection(client, alias)
         if not await client.collection_exists(name):
-            logger.warning("Collection '%s' does not exist yet; ingest a book first.", name)
+            logger.warning("Collection '%s' does not exist yet; ingest a book first.", alias)
             return
         recorded = (await client.get_collection(name)).config.metadata or {}
     except (UnexpectedResponse, ResponseHandlingException) as exc:
-        logger.warning("Could not verify the index embedder of '%s': %s", name, exc)
+        logger.warning("Could not verify the index embedder of '%s': %s", alias, exc)
         return
+    if name == alias:
+        logger.info(
+            "Collection '%s' is not versioned (no alias). `python -m pipeline.index_registry "
+            "adopt %s` puts it behind one, so rebuilds can be promoted and rolled back.",
+            name,
+            name,
+        )
+    else:
+        logger.info("Index: alias '%s' -> build '%s'.", alias, name)
     if "embedding_model" not in recorded:
         logger.warning(
             "Collection '%s' does not record its embedder, so it cannot be checked. Run "
@@ -159,6 +206,14 @@ def settings_fingerprint(settings: Settings) -> str:
     return digest.hexdigest()[:12]
 
 
+@dataclass(frozen=True)
+class IndexState:
+    """Which build answers queries right now, and the version string keyed on it."""
+
+    collection: str  # the build behind the alias (or the plain collection)
+    version: str  # "<build>-<settings fingerprint>-<point count>"
+
+
 class IndexVersionProvider:
     """Compute the current index version from settings + live collection state."""
 
@@ -167,14 +222,25 @@ class IndexVersionProvider:
         self._collection = settings.qdrant_collection
         self._fingerprint = settings_fingerprint(settings)
 
-    async def current(self) -> str:
-        """Return "<fingerprint>-<point count>".
+    async def state(self) -> IndexState:
+        """Resolve the alias and count its points concurrently (one round trip's wait).
 
         Raises:
             VectorStoreError: if Qdrant cannot be queried.
         """
         try:
-            result = await self._client.count(self._collection, exact=True)
+            build, result = await asyncio.gather(
+                resolve_collection(self._client, self._collection),
+                self._client.count(self._collection, exact=True),
+            )
         except (UnexpectedResponse, ResponseHandlingException) as exc:
             raise VectorStoreError(f"Could not read index version: {exc}") from exc
-        return f"{self._fingerprint}-{result.count}"
+        return IndexState(build, f"{build}-{self._fingerprint}-{result.count}")
+
+    async def current(self) -> str:
+        """The version string alone (see state()).
+
+        Raises:
+            VectorStoreError: if Qdrant cannot be queried.
+        """
+        return (await self.state()).version

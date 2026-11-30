@@ -30,7 +30,7 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 from qdrant_client.models import PointIdsList, PointVectors
 
 from pipeline.chunker import is_navigation_chapter
-from pipeline.vector_store import CollectionSchemaError, get_client
+from pipeline.vector_store import CollectionSchemaError, get_client, resolve_collection
 
 logger = get_logger(__name__)
 
@@ -58,7 +58,7 @@ def reindex_sparse(
         CollectionSchemaError: if the collection is missing or has no sparse vector.
         UnexpectedResponse, ResponseHandlingException: if Qdrant fails.
     """
-    name = settings.qdrant_collection
+    name = resolve_collection(client, settings.qdrant_collection)  # the build behind the alias
     sparse_name = settings.qdrant_sparse_vector_name
     if not client.collection_exists(name):
         raise CollectionSchemaError(f"Collection '{name}' does not exist; ingest a book first.")

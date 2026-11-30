@@ -2,7 +2,7 @@
 # without make: copy the command after the tab).
 PYTHON ?= python
 
-.PHONY: help migrate migration db-sql worst-queries
+.PHONY: help migrate migration db-sql worst-queries indexes
 
 help:  ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-15s %s\n", $$1, $$2}'
@@ -18,3 +18,6 @@ db-sql:  ## Print the SQL the pending migrations would run, without running it
 
 worst-queries:  ## The 20 queries most worth adding to the eval set
 	$(PYTHON) -m evaluation.worst_queries
+
+indexes:  ## Index builds, and which one serves queries
+	$(PYTHON) -m pipeline.index_registry list

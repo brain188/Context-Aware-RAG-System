@@ -74,6 +74,8 @@ class QueryLogRecord(BaseModel):
     answer: str | None = None  # the text the reader got, notes included
     latency_ms: dict[str, float] = Field(default_factory=dict)
     index_version: str | None = None
+    # The index build (Qdrant collection, e.g. chunks_v2) that answered; joins index_versions.
+    index_collection: str | None = None
     prompt_version: str
     model: str
     # Calls and tokens per model over every LLM call of the query (follow-up rewrite,

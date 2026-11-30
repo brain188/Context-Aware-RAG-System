@@ -46,6 +46,7 @@ def row_from_record(record: QueryLogRecord) -> QueryLog:
         latency_ms=record.latency_ms,
         total_latency_ms=record.latency_ms.get("total"),
         index_version=record.index_version,
+        index_collection=record.index_collection,
         prompt_version=record.prompt_version,
         model=record.model,
         llm_calls=sum(u.calls for u in usage),

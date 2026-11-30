@@ -160,8 +160,9 @@ class RagPipeline:
             loop = asyncio.get_running_loop()
             vector = await loop.run_in_executor(None, self._embedder.embed_query, question)
         with timer("index_version"):
-            index_version = await self._index_versions.current()
-        record.index_version = index_version
+            index = await self._index_versions.state()
+        index_version = index.version
+        record.index_version, record.index_collection = index_version, index.collection
 
         if self._settings.semantic_cache_enabled:
             with timer("cache_lookup"):

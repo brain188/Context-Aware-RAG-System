@@ -70,7 +70,8 @@ python -m pipeline.ingest --path books/bishop.pdf --title "Bishop PRML"   # one 
 ```
 
 Ingestion is idempotent per book: re-running one book replaces its chunks rather than
-duplicating them, so new books can be added without reprocessing the library.
+duplicating them, so new books can be added without reprocessing the library. Books go
+into the index build that serves queries (see [Index versions](#index-versions-rebuild-compare-promote-roll-back)).
 Tables of contents and indexes are not chunked: they cannot answer anything, and they
 would top keyword results for every section number they list.
 
@@ -146,6 +147,53 @@ compared without a re-ingest (`--set embedding_query_instruction=`). On 2026-11-
 0.440 vs 0.432 without it (reports `2026-11-06T17-02-27Z` without, `17-27-06Z` with). It stays
 on, as bge recommends. The reranker hides most embedder differences; a dense-only run with
 `--set retrieval_mode=dense --set retrieval_top_k=5` isolates them.
+
+### Index versions (rebuild, compare, promote, roll back)
+
+The API queries `QDRANT_COLLECTION` (`chunks_active`). That name is a Qdrant **alias**
+pointing at one index build: a collection named `chunks_v1`, `chunks_v2` and so on
+(`pipeline/index_registry.py`, [ADR-0004](docs/adr/0004-index-versions-behind-an-alias.md)).
+`pipeline.ingest` adds or replaces one book in the build the alias points at. A change
+that would mix two kinds of chunks gets a new build instead: a chunk size, the
+embedder, or the chunker itself (`CHUNK_SCHEMA_VERSION`). Ingest refuses to write such
+chunks into the live build.
+
+```bash
+python -m pipeline.index_registry list                                 # builds; * = serving
+python -m pipeline.index_registry build --set chunk_max_tokens=384     # same books, new build
+python -m evaluation.run_eval --no-save --set qdrant_collection=chunks_v2   # compare it
+python -m pipeline.index_registry promote chunks_v2                    # atomic alias swap
+python -m pipeline.index_registry rollback                             # swap back
+python -m pipeline.index_registry drop chunks_v1                       # free the space
+```
+
+- **`build`.** It re-ingests every book of the serving build, with the same files and
+  titles, unless `--books books.json` (`[{"path": ..., "title": ...}]`) names others.
+  `--set` overrides apply to that run only; infra/.env is unchanged. The new build
+  records its settings, books and file hashes in its own collection metadata, and in the
+  Postgres `index_versions` table when `DATABASE_URL` is set. The old build keeps serving
+  throughout.
+- **`promote`.** It moves the alias in one request, so queries see either the old build or
+  the new one, never a mix. It refuses a build that is not ready or is empty. It also
+  refuses one built with another embedder than infra/.env configures, or one that lacks a
+  book the serving build has; `--force` overrides those checks. The semantic cache is
+  keyed on the build, so cached answers from the old build stop matching at once. A
+  build with a new embedder needs the matching `EMBEDDING_*` settings in infra/.env and an
+  API restart.
+- **`rollback`.** It returns to the build the serving one replaced. Each query log row
+  records the build that answered it (`index_collection`).
+
+**One-time step for an index made before versioning.** The live `rag_chunks` collection
+predates versioning and holds no build record. Put it behind the alias without copying
+anything:
+
+```bash
+python -m pipeline.verify_index --stamp        # still with QDRANT_COLLECTION=rag_chunks
+# set QDRANT_COLLECTION=chunks_active in infra/.env, then:
+python -m pipeline.index_registry adopt rag_chunks
+```
+
+On a fresh install the first ingested book creates `chunks_v1` and points the alias at it.
 
 ## Running the API and UI
 
