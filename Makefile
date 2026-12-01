@@ -2,7 +2,7 @@
 # without make: copy the command after the tab).
 PYTHON ?= python
 
-.PHONY: help migrate migration db-sql worst-queries indexes
+.PHONY: help migrate migration db-sql worst-queries indexes worker
 
 help:  ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-15s %s\n", $$1, $$2}'
@@ -21,3 +21,6 @@ worst-queries:  ## The 20 queries most worth adding to the eval set
 
 indexes:  ## Index builds, and which one serves queries
 	$(PYTHON) -m pipeline.index_registry list
+
+worker:  ## Run the ingest worker (jobs from POST /api/ingest), one book at a time
+	$(PYTHON) -m pipeline.worker

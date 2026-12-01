@@ -25,6 +25,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from qdrant_client import AsyncQdrantClient
+from rag_core.jobs import INDEX_EPOCH_KEY
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from app.config import Settings, get_logger
@@ -215,27 +218,45 @@ class IndexState:
 
 
 class IndexVersionProvider:
-    """Compute the current index version from settings + live collection state."""
+    """Compute the current index version from settings + live collection state.
 
-    def __init__(self, client: AsyncQdrantClient, settings: Settings) -> None:
+    With *redis*, the version also carries the ingest epoch the worker increments after
+    every successful ingest, so a re-ingest that keeps the point count still changes it.
+    """
+
+    def __init__(
+        self, client: AsyncQdrantClient, settings: Settings, redis: Redis | None = None
+    ) -> None:
         self._client = client
         self._collection = settings.qdrant_collection
         self._fingerprint = settings_fingerprint(settings)
+        self._redis = redis
 
     async def state(self) -> IndexState:
-        """Resolve the alias and count its points concurrently (one round trip's wait).
+        """Resolve the alias, count its points and read the epoch concurrently.
 
         Raises:
             VectorStoreError: if Qdrant cannot be queried.
         """
         try:
-            build, result = await asyncio.gather(
+            build, result, epoch = await asyncio.gather(
                 resolve_collection(self._client, self._collection),
                 self._client.count(self._collection, exact=True),
+                self._epoch(),
             )
         except (UnexpectedResponse, ResponseHandlingException) as exc:
             raise VectorStoreError(f"Could not read index version: {exc}") from exc
-        return IndexState(build, f"{build}-{self._fingerprint}-{result.count}")
+        return IndexState(build, f"{build}-{self._fingerprint}-{result.count}-e{epoch}")
+
+    async def _epoch(self) -> int:
+        """Ingests completed so far (0 without Redis, or while it is down: the cache, kept in
+        Redis, is unusable then anyway)."""
+        if self._redis is None:
+            return 0
+        try:
+            return int(await self._redis.get(INDEX_EPOCH_KEY) or 0)
+        except RedisError:
+            return 0
 
     async def current(self) -> str:
         """The version string alone (see state()).

@@ -13,11 +13,19 @@ from app.retrieval.errors import RetrievalError
 
 
 class IngestRequestError(ValueError):
-    """An ingest request names a file that cannot be ingested."""
+    """An ingest request carries a file that cannot be ingested."""
+
+
+class IngestConflictError(ValueError):
+    """The book is already indexed, and the request did not ask to replace it."""
+
+
+class UploadTooLargeError(ValueError):
+    """The uploaded file is over INGEST_MAX_UPLOAD_MB."""
 
 
 class IngestUnavailableError(RuntimeError):
-    """This deployment does not include the ingestion pipeline."""
+    """The ingest queue (Redis) cannot be reached, so no job can be queued."""
 
 
 class NotFoundError(LookupError):
@@ -29,7 +37,9 @@ _MAPPING: list[tuple[type[Exception], int, str]] = [
     (InputRejectedError, 400, "input_rejected"),
     (IngestRequestError, 400, "invalid_ingest_request"),
     (NotFoundError, 404, "not_found"),
-    (IngestUnavailableError, 501, "ingest_unavailable"),
+    (IngestConflictError, 409, "already_ingested"),
+    (UploadTooLargeError, 413, "upload_too_large"),
+    (IngestUnavailableError, 503, "ingest_unavailable"),
     # The provider refused this content: rephrasing can help, retrying cannot.
     (LLMSafetyBlockError, 422, "llm_safety_block"),
     (LLMError, 502, "llm_unavailable"),

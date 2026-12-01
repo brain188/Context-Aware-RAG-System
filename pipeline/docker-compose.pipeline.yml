@@ -21,7 +21,7 @@ services:
   ingest:
     build:
       context: ..
-      dockerfile: pipeline/Dockerfile.pipeline
+      dockerfile: pipeline/Dockerfile.worker
     env_file:
       - ../infra/.env
     volumes:

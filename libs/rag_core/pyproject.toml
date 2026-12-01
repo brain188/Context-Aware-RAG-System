@@ -1,0 +1,14 @@
+[project]
+name = "rag-core"
+version = "0.1.0"
+description = "Contracts shared by the API, the ingestion pipeline and its worker"
+requires-python = ">=3.11"
+# Contracts only: no I/O libraries, so every side can install it cheaply.
+dependencies = ["pydantic>=2.7"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

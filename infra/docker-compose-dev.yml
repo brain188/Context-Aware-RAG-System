@@ -2,7 +2,7 @@
 # Usage (from repo root):
 #   docker compose -f infra/docker-compose-dev.yml up -d                  # Qdrant + Redis + Postgres
 #   docker compose -f infra/docker-compose-dev.yml up -d postgres         # just Postgres
-#   docker compose -f infra/docker-compose-dev.yml --profile app up -d    # + API with hot reload
+#   docker compose -f infra/docker-compose-dev.yml --profile app up -d    # + API (hot reload) + ingest worker
 # The API container applies database migrations before it starts.
 name: rag-dev
 
@@ -24,7 +24,7 @@ services:
     volumes:
       - ../app:/srv/app:ro            # hot reload from the working tree
       - ../migrations:/srv/migrations:ro
-      - ../data:/srv/data             # query log
+      - ../data:/srv/data             # query log + uploads (shared with the worker)
       - hf_cache:/home/app/.cache/huggingface   # keep downloaded models across rebuilds
     # Migrate first: the app writes query rows to tables the migrations create.
     command: ["sh", "-c", "python -m alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /srv/app"]
@@ -34,6 +34,31 @@ services:
       redis:
         condition: service_healthy
       postgres:
+        condition: service_healthy
+
+  worker:
+    # Runs the ingest jobs the API queues (one book at a time). Reads uploads from the same
+    # data volume the API writes them to.
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: pipeline/Dockerfile.worker
+    container_name: rag-worker
+    env_file: .env
+    environment:
+      QDRANT_URL: http://qdrant:6333
+      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgresql+asyncpg://rag:rag@postgres:5432/rag
+    volumes:
+      - ../data:/srv/data
+      - hf_cache:/home/app/.cache/huggingface
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_started   # the API runs the migrations
+      qdrant:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
   postgres:

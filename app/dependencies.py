@@ -7,13 +7,15 @@ get_services(). Tests construct Services directly with fakes.
 import asyncio
 from dataclasses import dataclass
 
+from arq.connections import ArqRedis
 from fastapi import Request
 from qdrant_client import AsyncQdrantClient
+from rag_core.jobs import IngestJobStore, deserialize_job, serialize_job
 from redis.asyncio import Redis
 
 from app.config import Settings, get_logger
 from app.db.engine import Database, create_database
-from app.db.repositories import QueryLogRepository
+from app.db.repositories import QueryLogRepository, SourceRepository
 from app.llm import LLMFactory
 from app.retrieval.grader import RetrievalGrader
 from app.retrieval.query_rewriter import SearchQueryRewriter
@@ -25,7 +27,7 @@ from app.services.cache_matcher import CacheMatcher
 from app.services.conversation import ConversationStore, QueryRewriter
 from app.services.generator import AnswerGenerator
 from app.services.index_version import IndexVersionProvider
-from app.services.ingest_jobs import IngestJobManager, load_pipeline_runner
+from app.services.ingest_queue import IngestQueue
 from app.services.library import LibraryCatalog
 from app.services.query_logger import (
     DatabaseQueryLog,
@@ -37,6 +39,7 @@ from app.services.rag_pipeline import RagPipeline
 from app.services.context_expander import ContextExpander
 from app.services.retrieval_stage import RetrievalStage
 from app.services.semantic_cache import SemanticCache
+from app.services.uploads import LocalUploadStore
 
 logger = get_logger(__name__)
 
@@ -53,7 +56,7 @@ class Services:
     pipeline: RagPipeline
     catalog: LibraryCatalog
     cache: SemanticCache
-    ingest_jobs: IngestJobManager
+    ingest_queue: IngestQueue
     query_log: QueryLogSink
     llms: LLMFactory | None = None  # owns the LLM clients; tests inject fakes instead
     database: Database | None = None  # metadata store; None when DATABASE_URL is unset
@@ -111,21 +114,13 @@ def build_services(settings: Settings, query_log: QueryLogSink | None = None) ->
         rewriter=QueryRewriter(fast_llm, settings),
         conversations=ConversationStore(redis, settings),
         cache=cache,
-        index_versions=IndexVersionProvider(qdrant, settings),
+        index_versions=IndexVersionProvider(qdrant, settings, redis),
         catalog=catalog,
         query_log=query_log,
         llm_model=generation_llm.model,
         expander=ContextExpander(qdrant, settings),
     )
 
-    async def _after_ingest(request_id: str) -> None:
-        # The index version changes with the point count anyway; clearing also
-        # covers a re-ingest that happens to keep the same count.
-        await cache.clear(request_id)
-
-    ingest_jobs = IngestJobManager(
-        load_pipeline_runner(), settings, is_ingested=catalog.has_source, on_success=_after_ingest
-    )
     return Services(
         settings=settings,
         qdrant=qdrant,
@@ -135,10 +130,30 @@ def build_services(settings: Settings, query_log: QueryLogSink | None = None) ->
         pipeline=pipeline,
         catalog=catalog,
         cache=cache,
-        ingest_jobs=ingest_jobs,
+        ingest_queue=build_ingest_queue(settings, redis, catalog, database),
         query_log=query_log,
         llms=llms,
         database=database,
+    )
+
+
+def build_ingest_queue(
+    settings: Settings, redis: Redis, catalog: LibraryCatalog, database: Database | None
+) -> IngestQueue:
+    """The ingest queue, sharing the app's Redis connection pool for the arq client."""
+    queue = ArqRedis(
+        redis.connection_pool,
+        job_serializer=serialize_job,
+        job_deserializer=deserialize_job,
+        default_queue_name=settings.ingest_queue_name,
+    )
+    return IngestQueue(
+        uploads=LocalUploadStore(settings.ingest_upload_dir, settings.ingest_max_upload_mb << 20),
+        jobs=IngestJobStore(redis, settings.ingest_job_ttl_seconds),
+        queue=queue,
+        catalog=catalog,
+        settings=settings,
+        sources=SourceRepository(database.sessions) if database is not None else None,
     )
 
 

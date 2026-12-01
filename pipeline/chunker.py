@@ -22,8 +22,8 @@ from dataclasses import replace
 from functools import lru_cache
 
 from app.config import get_logger, get_settings
-from app.models import Chunk, ChunkMetadata
 from huggingface_hub import hf_hub_download
+from rag_core.chunk import Chunk, ChunkMetadata
 from tokenizers import Tokenizer
 
 from pipeline.extractors.structure_parser import ParsedDocument, StructuredSection

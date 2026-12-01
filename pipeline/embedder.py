@@ -9,11 +9,12 @@ would truncate every full-size chunk without an error.
 """
 
 import time
+from collections.abc import Callable
 
 import numpy as np
 import torch
 from app.config import Settings, get_logger, get_settings
-from app.models import Chunk
+from rag_core.chunk import Chunk
 from sentence_transformers import SentenceTransformer
 
 logger = get_logger(__name__)
@@ -81,7 +82,13 @@ def embed_texts(texts: list[str]) -> np.ndarray:
     )
 
 
-def embed_chunks(chunks: list[Chunk]) -> list[Chunk]:
+# Chunks per encode call when progress is reported (about a minute's work on a laptop CPU).
+PROGRESS_BATCH = 256
+
+
+def embed_chunks(
+    chunks: list[Chunk], on_progress: Callable[[float], None] | None = None
+) -> list[Chunk]:
     """Embed each chunk and return a new list with embeddings populated.
 
     This function is CPU/GPU-bound. Call it from a thread executor when used
@@ -89,6 +96,7 @@ def embed_chunks(chunks: list[Chunk]) -> list[Chunk]:
 
     Args:
         chunks: Chunks to embed; text must be non-empty.
+        on_progress: Told the fraction embedded so far after each PROGRESS_BATCH chunks.
 
     Returns:
         New list of Chunk objects with embedding field populated (float list,
@@ -101,7 +109,14 @@ def embed_chunks(chunks: list[Chunk]) -> list[Chunk]:
         return []
 
     start = time.perf_counter()
-    vectors = embed_texts([c.text for c in chunks])
+    texts = [c.text for c in chunks]
+    if on_progress is None:
+        vectors = list(embed_texts(texts))
+    else:
+        vectors = []
+        for begin in range(0, len(texts), PROGRESS_BATCH):
+            vectors.extend(embed_texts(texts[begin : begin + PROGRESS_BATCH]))
+            on_progress(min(1.0, (begin + PROGRESS_BATCH) / len(texts)))
     elapsed = time.perf_counter() - start
     throughput = len(chunks) / elapsed if elapsed > 0 else float("inf")
 

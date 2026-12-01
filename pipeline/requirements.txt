@@ -1,0 +1,7 @@
+# Ingest worker / pipeline image: the API's runtime dependencies (the pipeline uses
+# app.config, app.db and the index stamps) plus PDF parsing and chunk tokenizing.
+# torch is installed separately in pipeline/Dockerfile.worker from the CPU wheel index.
+-r ../app/requirements.txt
+pymupdf==1.28.0
+tokenizers==0.22.2
+huggingface-hub==0.36.2

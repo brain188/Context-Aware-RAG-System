@@ -11,7 +11,6 @@ or pipeline/index_registry.write_target() for ingest.
 """
 
 from app.config import Settings, get_logger
-from app.models import Chunk
 from app.retrieval.sparse_encoder import BM25SparseEncoder
 from app.services.index_version import (
     chunking_stamp_problems,
@@ -34,6 +33,7 @@ from qdrant_client.models import (
     SparseVectorParams,
     VectorParams,
 )
+from rag_core.chunk import Chunk
 
 logger = get_logger(__name__)
 

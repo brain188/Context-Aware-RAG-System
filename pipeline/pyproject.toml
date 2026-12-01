@@ -15,6 +15,9 @@ dependencies = [
     "pydantic-settings>=2.3.0",
     "torch>=2.3.0",
     "python-dotenv>=1.0.0",
+    "rag-core",                # libs/rag_core: pip install -e libs/rag_core
+    "arq>=0.28",               # the ingest worker's queue (pipeline/worker.py)
+    "redis>=5,<6",
 ]
 
 [project.optional-dependencies]

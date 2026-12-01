@@ -1,31 +1,32 @@
-"""POST /api/ingest (start ingesting one book) and GET /api/ingest/{job_id} (job status)."""
+"""POST /api/ingest: upload a PDF and queue it; poll GET /api/jobs/{job_id} for progress."""
 
-from fastapi import APIRouter, Depends, Request
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 
 from app.dependencies import Services, get_services
-from app.errors import NotFoundError
-from app.models import ErrorResponse, IngestJob, IngestRequest
+from app.models import ErrorResponse, IngestJobStatus
 
 router = APIRouter(prefix="/api/ingest", tags=["ingest"])
 
 
 @router.post(
     "",
-    response_model=IngestJob,
+    response_model=IngestJobStatus,
     status_code=202,
-    responses={400: {"model": ErrorResponse}, 501: {"model": ErrorResponse}},
+    responses={
+        400: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
 )
 async def start_ingest(
-    body: IngestRequest, request: Request, services: Services = Depends(get_services)
-) -> IngestJob:
-    """Queue a PDF from the books folder for ingestion; poll the returned job for progress."""
-    return await services.ingest_jobs.submit(body, request.state.request_id)
-
-
-@router.get("/{job_id}", response_model=IngestJob, responses={404: {"model": ErrorResponse}})
-async def ingest_status(job_id: str, services: Services = Depends(get_services)) -> IngestJob:
-    """Current state of an ingest job started by this process."""
-    job = services.ingest_jobs.get(job_id)
-    if job is None:
-        raise NotFoundError(f"No ingest job {job_id}")
-    return job
+    request: Request,
+    file: Annotated[UploadFile, File(..., description="The book, as a PD")],
+    title: str = Form(..., description="Title used as the book's metadata key and in citations"),
+    force_reingest: bool = Form(False, description="Replace the book if it is already indexed"),
+    services: Services = Depends(get_services),
+) -> IngestJobStatus:
+    """Store the PDF and queue it for the ingest worker; returns at once with the job."""
+    return await services.ingest_queue.submit(file, title, force_reingest, request.state.request_id)

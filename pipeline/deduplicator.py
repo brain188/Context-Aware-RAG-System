@@ -6,7 +6,7 @@ re-hashing is performed here.
 """
 
 from app.config import get_logger
-from app.models import Chunk
+from rag_core.chunk import Chunk
 
 logger = get_logger(__name__)
 

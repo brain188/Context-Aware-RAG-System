@@ -1,0 +1,30 @@
+# Ingest worker image: runs the jobs POST /api/ingest queues (python -m pipeline.worker),
+# and also serves the pipeline CLIs (pipeline.ingest, pipeline.index_registry).
+# Build from the repo root:
+#   docker build -f pipeline/Dockerfile.worker -t rag-worker .
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    HF_HOME=/home/app/.cache/huggingface
+
+WORKDIR /srv
+
+# CPU-only torch: embedding runs on the CPU, and the CUDA build adds ~2 GB.
+RUN pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
+COPY app/requirements.txt /srv/app/requirements.txt
+COPY pipeline/requirements.txt /srv/pipeline/requirements.txt
+RUN pip install -r /srv/pipeline/requirements.txt
+COPY libs/rag_core /tmp/rag_core
+RUN pip install /tmp/rag_core
+
+RUN useradd --create-home --uid 1000 app \
+    && mkdir -p /srv/data/uploads \
+    && chown -R app:app /srv/data
+COPY --chown=app:app app/ ./app/
+COPY --chown=app:app pipeline/ ./pipeline/
+USER app
+
+CMD ["python", "-m", "pipeline.worker"]

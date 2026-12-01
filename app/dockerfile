@@ -1,6 +1,7 @@
 # Runtime API image. Build from the repo root:
 #   docker build -f app/Dockerfile -t rag-api .
-# The ingestion pipeline is not included: POST /api/ingest returns 501 here.
+# The ingestion pipeline is not included: POST /api/ingest stores the upload and queues it
+# for the worker image (pipeline/Dockerfile.worker).
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -16,10 +17,13 @@ WORKDIR /srv
 RUN pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
 COPY app/requirements.txt /tmp/requirements.txt
 RUN pip install -r /tmp/requirements.txt
+# Shared contracts (Chunk, ingest jobs); a plain install, as the image never edits them.
+COPY libs/rag_core /tmp/rag_core
+RUN pip install /tmp/rag_core
 
 RUN useradd --create-home --uid 1000 app \
-    && mkdir -p /srv/data \
-    && chown app:app /srv/data
+    && mkdir -p /srv/data/uploads \
+    && chown -R app:app /srv/data
 COPY --chown=app:app app/ ./app/
 # Migrations ship with the image so a container can bring its database up to date
 # (`python -m alembic upgrade head`; dev compose does it before starting the API).

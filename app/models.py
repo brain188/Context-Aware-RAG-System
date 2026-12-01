@@ -1,51 +1,22 @@
 """Pydantic schemas for all HTTP request/response types and internal DTOs.
 
-ChunkMetadata is the shared contract between the offline ingestion pipeline and
-online retrieval. Freeze it before building either side — any change requires
-re-ingesting the vector store.
+Chunk and ChunkMetadata, the contract between the ingestion pipeline and
+retrieval, live in libs/rag_core (rag_core.chunk) and are re-exported here; so is
+the ingest job status the API returns (rag_core.jobs).
 """
 
 from __future__ import annotations
 
 from typing import Literal
-from uuid import uuid4
-
 from pydantic import BaseModel, Field, model_validator
 
+# Re-exported, so app code imports every schema from app.models.
+from rag_core.chunk import CHUNK_SCHEMA_VERSION, Chunk, ChunkMetadata  # noqa: F401
+from rag_core.jobs import IngestJobStatus  # noqa: F401
+
 # ---------------------------------------------------------------------------
-# Pipeline / ingestion contract (shared with pipeline/)
+# Retrieval
 # ---------------------------------------------------------------------------
-
-
-# Version of what a chunk is: ChunkMetadata's fields and the chunker's output. Bump it on
-# any change to either; the pipeline then refuses to add chunks to an index built with
-# another version, so old and new chunks never mix (build a new index version instead).
-CHUNK_SCHEMA_VERSION = 1
-
-
-class ChunkMetadata(BaseModel):
-    """Metadata attached to every chunk — written by the pipeline, read by retrieval."""
-
-    book: str
-    chapter: str
-    section: str
-    page_start: int
-    page_end: int
-    source_path: str
-    content_hash: str  # SHA-256 of chunk text; used for deduplication
-    # Neighbour links for small-to-big context (app/services/context_expander.py).
-    # Optional so chunks ingested before they existed still load; those are not expanded.
-    section_id: str | None = None  # same for every chunk cut from one section (or merged run)
-    chunk_index: int | None = None  # position in the book, in reading order
-
-
-class Chunk(BaseModel):
-    """A single text chunk with its metadata and an optional embedding vector."""
-
-    chunk_id: str = Field(default_factory=lambda: str(uuid4()))
-    text: str
-    metadata: ChunkMetadata
-    embedding: list[float] | None = None
 
 
 class ScoredChunk(BaseModel):
@@ -155,44 +126,6 @@ class QueryResponse(BaseModel):
 
     answer: Answer
     request_id: str
-
-
-# ---------------------------------------------------------------------------
-# Ingest API
-# ---------------------------------------------------------------------------
-
-
-class IngestRequest(BaseModel):
-    """Request to ingest a single PDF book."""
-
-    source_path: str = Field(..., description="Absolute or relative path to the PDF")
-    book_title: str = Field(..., description="Human-readable title used as the metadata key")
-    force_reingest: bool = False
-
-
-class IngestResponse(BaseModel):
-    """Result summary of an ingestion run."""
-
-    book_title: str
-    chunks_indexed: int
-    chunks_skipped_duplicate: int
-    elapsed_seconds: float
-    status: str  # "ok" | "error"
-    detail: str | None = None
-
-
-IngestJobState = Literal["queued", "running", "succeeded", "failed"]
-
-
-class IngestJob(BaseModel):
-    """Status of an asynchronous ingest started via POST /api/ingest."""
-
-    job_id: str
-    book_title: str
-    source_path: str
-    state: IngestJobState
-    result: IngestResponse | None = None
-    error: str | None = None
 
 
 # ---------------------------------------------------------------------------

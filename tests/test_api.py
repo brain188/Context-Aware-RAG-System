@@ -5,8 +5,8 @@ pipeline tests, so routes, middleware, and exception handlers are real.
 """
 
 import asyncio
+import hashlib
 import json
-import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -21,14 +21,9 @@ from app.main import create_app
 from conftest import CHUNK_IDS, FakeLLM, build_test_services, make_settings, sqlite_database
 
 
-def _client(
-    settings: Settings,
-    llm: FakeLLM,
-    server: FakeServer | None = None,
-    ingest_runner: Any = None,
-) -> TestClient:
+def _client(settings: Settings, llm: FakeLLM, server: FakeServer | None = None) -> TestClient:
     redis = FakeAsyncRedis(server=server or FakeServer())
-    services = asyncio.run(build_test_services(settings, llm, redis, ingest_runner))
+    services = asyncio.run(build_test_services(settings, llm, redis))
     return TestClient(create_app(settings=settings, services=services))
 
 
@@ -180,53 +175,59 @@ class TestLibrary:
         assert client.get("/api/chunks/not-a-uuid").status_code == 422
 
 
+PDF = b"%PDF-1.4 a small book"
+
+
+def _upload(client: TestClient, title: str = "New Book", data: bytes = PDF, **form: str):
+    return client.post(
+        "/api/ingest",
+        files={"file": ("new.pdf", data, "application/pdf")},
+        data={"title": title, **form},
+    )
+
+
 class TestIngest:
-    def _books(self, settings: Settings) -> None:
-        settings.ingest_books_dir.mkdir(parents=True, exist_ok=True)
-        (settings.ingest_books_dir / "new.pdf").write_bytes(b"%PDF-1.4")
-
-    def test_runs_a_job_to_completion(self, settings: Settings, llm: FakeLLM) -> None:
-        self._books(settings)
-        seen: list[tuple[Path, str]] = []
-
-        def runner(path: Path, title: str) -> dict[str, Any]:
-            seen.append((path, title))
-            return {
-                "book_title": title,
-                "chunks_indexed": 12,
-                "chunks_skipped_duplicate": 0,
-                "elapsed_seconds": 0.1,
-                "status": "ok",
-            }
-
-        with _client(settings, llm, ingest_runner=runner) as client:
-            response = client.post(
-                "/api/ingest", json={"source_path": "new.pdf", "book_title": "New Book"}
-            )
-            assert response.status_code == 202
-            job_id = response.json()["job_id"]
-            for _ in range(200):
-                job = client.get(f"/api/ingest/{job_id}").json()
-                if job["state"] in {"succeeded", "failed"}:
-                    break
-                time.sleep(0.01)
-        assert job["state"] == "succeeded" and job["result"]["chunks_indexed"] == 12
-        assert seen == [((settings.ingest_books_dir / "new.pdf").resolve(), "New Book")]
-
-    def test_path_outside_the_books_folder_is_rejected(
-        self, settings: Settings, llm: FakeLLM
+    def test_an_upload_is_stored_and_queued_at_once(
+        self, settings: Settings, client: TestClient
     ) -> None:
-        self._books(settings)
-        with _client(settings, llm, ingest_runner=lambda p, t: {}) as client:
-            response = client.post(
-                "/api/ingest", json={"source_path": "../../etc/passwd.pdf", "book_title": "x"}
-            )
+        response = _upload(client)
+        assert response.status_code == 202
+        job = response.json()
+        assert (job["state"], job["stage"], job["title"]) == ("queued", "queued", "New Book")
+        assert job["file_name"] == hashlib.sha256(PDF).hexdigest() + ".pdf"
+        assert (settings.ingest_upload_dir / job["file_name"]).read_bytes() == PDF
+        polled = client.get(f"/api/jobs/{job['job_id']}")
+        assert polled.status_code == 200 and polled.json()["state"] == "queued"
+
+    def test_the_same_file_while_queued_returns_the_same_job(self, client: TestClient) -> None:
+        first = _upload(client).json()
+        again = _upload(client, title="Another Title").json()
+        assert again["job_id"] == first["job_id"]
+
+    def test_a_non_pdf_is_rejected(self, client: TestClient) -> None:
+        response = _upload(client, data=b"just text")
         assert response.status_code == 400
         assert response.json()["error"] == "invalid_ingest_request"
 
-    def test_without_the_pipeline_installed_it_is_501(self, client: TestClient) -> None:
-        response = client.post("/api/ingest", json={"source_path": "a.pdf", "book_title": "A"})
-        assert response.status_code == 501
+    def test_an_oversized_upload_is_413(self, tmp_path: Path, llm: FakeLLM) -> None:
+        settings = make_settings(tmp_path, ingest_max_upload_mb=1)
+        with _client(settings, llm) as client:
+            response = _upload(client, data=PDF + b"x" * (1 << 20))
+        assert response.status_code == 413
+        assert not list(settings.ingest_upload_dir.glob("*.part"))  # no half-written file
+
+    def test_an_indexed_title_needs_force(self, client: TestClient) -> None:
+        response = _upload(client, title="PRML")  # in the fake library
+        assert response.status_code == 409
+        assert _upload(client, title="PRML", force_reingest="true").status_code == 202
+
+    def test_queue_down_is_503(self, settings: Settings, llm: FakeLLM) -> None:
+        server = FakeServer()
+        with _client(settings, llm, server=server) as client:
+            server.connected = False
+            response = _upload(client)
+        assert response.status_code == 503
+        assert response.json()["error"] == "ingest_unavailable"
 
     def test_unknown_job_is_404(self, client: TestClient) -> None:
-        assert client.get("/api/ingest/nope").status_code == 404
+        assert client.get("/api/jobs/nope").status_code == 404

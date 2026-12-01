@@ -21,6 +21,7 @@ CLI usage (run from the project root):
 import argparse
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from app.config import get_logger, get_settings
@@ -36,19 +37,41 @@ from pipeline.vector_store import delete_book_chunks, ensure_collection, get_cli
 
 logger = get_logger(__name__)
 
+# Called with (stage, overall progress 0..1) as ingest moves on; the worker stores it.
+StageCallback = Callable[[str, float], None]
+
+# Where each stage starts, as a fraction of the whole ingest. Embedding dominates on CPU,
+# so it spans most of the range and advances per batch.
+_STAGE_START = {
+    "extract": 0.0,
+    "structure": 0.10,
+    "chunk": 0.15,
+    "dedup": 0.20,
+    "embed": 0.22,
+    "upload": 0.90,
+    "finalize": 0.97,
+}
+
 
 # ---------------------------------------------------------------------------
 # Public ingest function
 # ---------------------------------------------------------------------------
 
 
-def ingest_book(pdf_path: str | Path, book_title: str, *, collection: str | None = None) -> dict:
+def ingest_book(
+    pdf_path: str | Path,
+    book_title: str,
+    *,
+    collection: str | None = None,
+    on_stage: StageCallback | None = None,
+) -> dict:
     """Run the full ingestion pipeline for one PDF book.
 
     Args:
         pdf_path: Path to the PDF file.
         book_title: Human-readable title used as the book metadata key.
         collection: The index build to write to; None = the one serving queries.
+        on_stage: Told each stage and the overall progress; must not raise.
 
     Returns:
         Summary dict: book_title, chunks_indexed, chunks_skipped_duplicate,
@@ -59,6 +82,15 @@ def ingest_book(pdf_path: str | Path, book_title: str, *, collection: str | None
             tokenizer, or chunking (its chunks would mix with these).
     """
     start = time.perf_counter()
+
+    def stage(name: str, within: float = 0.0) -> None:
+        if on_stage is not None:
+            names = list(_STAGE_START)
+            begin = _STAGE_START[name]
+            nxt = names.index(name) + 1
+            end = _STAGE_START[names[nxt]] if nxt < len(names) else 1.0
+            on_stage(name, round(begin + (end - begin) * within, 3))
+
     # Absolute, so CLI and API ingests of the same file share one source_path key.
     pdf_path = Path(pdf_path).resolve()
     logger.info("Ingest started: book='%s' path='%s'", book_title, pdf_path)
@@ -71,9 +103,12 @@ def ingest_book(pdf_path: str | Path, book_title: str, *, collection: str | None
     build_settings = settings.model_copy(update={"qdrant_collection": target})
     ensure_collection(client, build_settings)
 
+    stage("extract")
     extracted = extract_pdf(pdf_path)
+    stage("structure")
     parsed = parse_structure(extracted, book_title)
     cleaned = preprocess_document(parsed)
+    stage("chunk")
     chunks = chunk_document(cleaned)
 
     if not chunks:
@@ -88,13 +123,16 @@ def ingest_book(pdf_path: str | Path, book_title: str, *, collection: str | None
             "collection": target,
         }
 
+    stage("dedup")
     total_before_dedup = len(chunks)
     chunks = deduplicate(chunks)
     skipped = total_before_dedup - len(chunks)
 
-    chunks = embed_chunks(chunks)
+    stage("embed")
+    chunks = embed_chunks(chunks, on_progress=lambda done: stage("embed", done))
 
     # New chunks first, then drop the old ones: a failed upload keeps the previous version.
+    stage("upload")
     written = upsert_chunks(client, chunks, build_settings)
     delete_book_chunks(client, str(pdf_path), book_title, build_settings, keep_ids=written)
     book = {
@@ -103,6 +141,7 @@ def ingest_book(pdf_path: str | Path, book_title: str, *, collection: str | None
         "sha256": file_sha256(pdf_path),
         "chunks": len(written),
     }
+    stage("finalize")
     record_book(client, target, book)
     if collection is None:
         mirror_build(client, settings, target)  # a full build mirrors itself when it ends

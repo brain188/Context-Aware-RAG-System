@@ -206,10 +206,22 @@ class Settings(BaseSettings):
     query_log_db_queue_size: int = 1000
 
     # --- API runtime ---
-    # POST /api/ingest only reads PDFs inside this folder.
-    ingest_books_dir: Path = _ROOT / "books"
     warm_models_on_startup: bool = True
     health_timeout_seconds: float = 5.0
+
+    # --- Ingest jobs (POST /api/ingest -> Redis queue -> pipeline/worker.py) ---
+    # Uploaded PDFs, stored as <sha256>.pdf. The API writes here and the worker reads, so
+    # in Docker both mount the same volume.
+    ingest_upload_dir: Path = _ROOT / "data" / "uploads"
+    ingest_max_upload_mb: int = 300
+    # arq queue the API enqueues on and the worker consumes.
+    ingest_queue_name: str = "rag:ingest:queue"
+    # How long a job's status stays readable at GET /api/jobs/{id}.
+    ingest_job_ttl_seconds: int = 7 * 86400
+    # One attempt's limit: embedding a 1,000-page book on a laptop CPU takes about an hour.
+    ingest_job_timeout_seconds: int = 4 * 3600
+    # Attempts per job; only failures to reach Qdrant are retried, a bad PDF fails at once.
+    ingest_max_tries: int = 3
 
     # --- Chunking (counted with the embedding model's tokenizer) ---
     chunk_min_tokens: int = 100

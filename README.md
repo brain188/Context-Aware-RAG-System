@@ -29,15 +29,17 @@ no valid citation is replaced with "This is not covered in your library."
 Every query writes one record to `data/query_log.jsonl` and, when `DATABASE_URL` is set,
 one row to the Postgres `query_logs` table (see [Metadata store](#metadata-store-postgresql)).
 
-Ingestion is **offline and deploys independently** of the serving app. `ChunkMetadata`
-in `app/models.py` is the frozen contract between the two halves — changing it requires
-a full re-ingest.
+Ingestion **deploys independently** of the serving app: the API never imports
+`pipeline/`. An upload is stored and queued in Redis, and `pipeline/worker.py` ingests it.
+What the two halves share lives in `libs/rag_core`: the chunk contract (`ChunkMetadata`;
+changing it needs a new index build) and the ingest job contract.
 
 ## Layout
 
 ```
 app/         FastAPI service: config, schemas, retrieval, generation, routes
-pipeline/    Offline ingestion: PDF → structured, deduplicated, embedded chunks
+pipeline/    Ingestion: PDF → structured, deduplicated, embedded chunks; the ingest worker
+libs/        rag_core: contracts shared by app/ and pipeline/ (chunks, ingest jobs)
 evaluation/  Question set, metrics, eval runner, dated reports
 infra/       Docker Compose stacks and the environment contract
 migrations/  Alembic migrations for the Postgres metadata store (app/db/)
@@ -63,6 +65,28 @@ loudly if the primary or fallback provider has no API key. Pick model ids from
 See [ADR-0001](docs/adr/0001-gemini-default-provider-abstraction.md).
 
 ## Running the ingestion pipeline
+
+Through the API, with the worker running (`python -m pipeline.worker`):
+
+```bash
+curl -F file=@books/bishop.pdf -F title="Bishop PRML" localhost:8000/api/ingest   # 202 + job
+curl localhost:8000/api/jobs/<job_id>    # queued -> running (extract, ..., embed 0.22-0.90, ...) -> succeeded
+```
+
+- **The upload.** `POST /api/ingest` stores the PDF as `data/uploads/<sha256>.pdf` and writes
+  a `sources` row when Postgres is configured. It then queues the job on Redis and
+  returns; how long the book takes to ingest doesn't matter.
+- **The worker.** It runs one book at a time and writes each stage to the job, and the
+  embedding stage advances per batch of 256 chunks.
+- **On success** the book becomes queryable. The index epoch moves too, so answers cached
+  before the ingest stop matching.
+- **Duplicates and re-ingests.** Uploading a file that is already queued or running returns
+  that job. A title that is already indexed is refused with 409, unless `force_reingest`
+  is set.
+- **Retries.** Failing to reach Qdrant is retried up to `INGEST_MAX_TRIES` times. A bad PDF
+  fails at once, with the error on the job.
+
+From the command line, for local folders (no queue, no worker):
 
 ```bash
 python -m pipeline.ingest --path books/                      # every PDF in a folder
@@ -201,10 +225,12 @@ On a fresh install the first ingested book creates `chunks_v1` and points the al
 docker compose -f infra/docker-compose-dev.yml up -d      # Qdrant + Redis + Postgres
 make migrate                                               # or: python -m alembic upgrade head
 uvicorn app.main:app --reload                              # API on :8000 (docs at /docs)
+python -m pipeline.worker                                  # ingest worker (or: make worker)
 streamlit run frontend/streamlit_app.py                    # UI on :8501
 ```
 
-Or run the API in Docker too: `docker compose -f infra/docker-compose-dev.yml --profile app up -d`.
+Or run the API and the worker in Docker too:
+`docker compose -f infra/docker-compose-dev.yml --profile app up -d`.
 
 | Endpoint | Purpose |
 |----------|---------|
@@ -212,7 +238,8 @@ Or run the API in Docker too: `docker compose -f infra/docker-compose-dev.yml --
 | `POST /api/query/sync` | Same, as one JSON response |
 | `GET /api/library` | Indexed books and chapters |
 | `GET /api/chunks/{id}` | A cited chunk's stored text, for checking a citation |
-| `POST /api/ingest`, `GET /api/ingest/{job}` | Ingest a PDF from `books/` in the background |
+| `POST /api/ingest` | Upload a PDF (`file`, `title`, optional `force_reingest`); 202 with the job at once |
+| `GET /api/jobs/{job_id}` | The job's state, stage and progress (0 to 1), and its error if it failed |
 | `GET /health`, `GET /health/live` | Readiness (Qdrant, Redis, embedding model, Postgres) and liveness |
 
 ### Metadata store (PostgreSQL)

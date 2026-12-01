@@ -17,13 +17,20 @@ tokenizers        # chunk sizing with the embedding model's own tokenizer
 sentence-transformers           # bge-large / gte-large
 FlagEmbedding                   # bge-reranker cross-encoder
 
+# Shared contracts (Chunk, ingest jobs), used by app/ and pipeline/
+-e libs/rag_core
+
 # Retrieval
 qdrant-client
-redis
+redis<6               # arq supports redis-py < 6
+
+# Ingest jobs: Redis queue between the API and pipeline/worker.py; multipart uploads
+arq
+python-multipart
 
 # Metadata store (PostgreSQL): async ORM, driver, migrations
 sqlalchemy[asyncio]
-asyncpg
+asyncpg==0.30.0     # 0.32.0 crashes the API on Windows; see app/requirements.txt
 alembic
 
 # LLM (app/llm/: Gemini default; Groq fallback + judge and Ollama private mode over httpx;

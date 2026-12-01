@@ -7,7 +7,7 @@ No network, GPU, model download, or API key is needed.
 
 import re
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +19,7 @@ from qdrant_client import AsyncQdrantClient
 from app.config import Settings
 from app.db.engine import Database, build_engine
 from app.db.orm import Base
-from app.dependencies import Services
+from app.dependencies import Services, build_ingest_queue
 from app.llm import LLMError, LLMResult
 from app.llm.base import T, parse_structured
 from app.models import Chunk, ChunkMetadata
@@ -33,7 +33,6 @@ from app.services.context_expander import ContextExpander
 from app.services.conversation import ConversationStore, QueryRewriter
 from app.services.generator import AnswerGenerator
 from app.services.index_version import IndexVersionProvider, embedder_stamp
-from app.services.ingest_jobs import IngestJobManager
 from app.services.library import LibraryCatalog
 from app.services.query_logger import JsonlQueryLog, QueryLogSink
 from app.services.rag_pipeline import RagPipeline
@@ -84,7 +83,7 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "retrieval_top_k": 4,
         "rerank_top_k": 2,
         "query_log_path": tmp_path / "logs" / "query_log.jsonl",
-        "ingest_books_dir": tmp_path / "books",
+        "ingest_upload_dir": tmp_path / "uploads",
         "warm_models_on_startup": False,
         "health_timeout_seconds": 2.0,
     }
@@ -213,7 +212,6 @@ async def build_test_services(
     settings: Settings,
     llm: FakeLLM,
     redis: FakeAsyncRedis,
-    ingest_runner: Callable[[Path, str], dict[str, Any]] | None = None,
     query_log: QueryLogSink | None = None,
 ) -> Services:
     """Wire the real services around the fakes, the same way build_services() does."""
@@ -238,19 +236,13 @@ async def build_test_services(
         rewriter=QueryRewriter(llm, settings),
         conversations=ConversationStore(redis, settings),
         cache=cache,
-        index_versions=IndexVersionProvider(qdrant, settings),
+        index_versions=IndexVersionProvider(qdrant, settings, redis),
         catalog=catalog,
         query_log=query_log,
         llm_model=llm.model,
         expander=ContextExpander(qdrant, settings),
     )
 
-    async def _clear_cache(request_id: str) -> None:
-        await cache.clear(request_id)
-
-    ingest_jobs = IngestJobManager(
-        ingest_runner, settings, is_ingested=catalog.has_source, on_success=_clear_cache
-    )
     return Services(
         settings=settings,
         qdrant=qdrant,
@@ -260,7 +252,7 @@ async def build_test_services(
         pipeline=pipeline,
         catalog=catalog,
         cache=cache,
-        ingest_jobs=ingest_jobs,
+        ingest_queue=build_ingest_queue(settings, redis, catalog, None),
         query_log=query_log,
     )
 

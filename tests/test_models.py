@@ -11,8 +11,7 @@ from app.models import (
     DependencyStatus,
     ErrorResponse,
     HealthResponse,
-    IngestRequest,
-    IngestResponse,
+    IngestJobStatus,
     QueryRequest,
     QueryResponse,
 )
@@ -149,21 +148,15 @@ class TestAnswerAndQueryResponse:
         assert resp.request_id == "req-002"
 
 
-class TestIngestModels:
-    def test_ingest_request_defaults(self) -> None:
-        req = IngestRequest(source_path="/books/prml.pdf", book_title="PRML")
-        assert not req.force_reingest
+class TestIngestJobStatus:
+    def test_a_new_job_is_queued_at_zero_progress(self) -> None:
+        status = IngestJobStatus(job_id="j", title="PRML", file_name="a.pdf", content_hash="h")
+        assert (status.state, status.stage, status.progress) == ("queued", "queued", 0.0)
+        assert not status.finished
 
-    def test_ingest_response(self) -> None:
-        resp = IngestResponse(
-            book_title="PRML",
-            chunks_indexed=312,
-            chunks_skipped_duplicate=4,
-            elapsed_seconds=18.4,
-            status="ok",
-        )
-        assert resp.status == "ok"
-        assert resp.detail is None
+    def test_progress_stays_between_zero_and_one(self) -> None:
+        with pytest.raises(ValidationError):
+            IngestJobStatus(job_id="j", title="t", file_name="a", content_hash="h", progress=1.5)
 
 
 class TestHealthResponse:

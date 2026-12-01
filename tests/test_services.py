@@ -12,15 +12,13 @@ from qdrant_client import AsyncQdrantClient, models
 from qdrant_client.http.exceptions import ResponseHandlingException
 
 from app.config import Settings
-from app.errors import IngestRequestError
 from app.llm import LLMError
-from app.models import Citation, IngestRequest, RetrievalFilter, ScoredChunk
+from app.models import Citation, RetrievalFilter, ScoredChunk
 from app.retrieval.grader import RetrievalGrader
 from app.retrieval.query_rewriter import SearchQueryRewriter
 from app.services.cache_matcher import CacheMatcher
 from app.services.conversation import ConversationStore, QueryRewriter, Turn
 from app.services.index_version import IndexVersionProvider, settings_fingerprint
-from app.services.ingest_jobs import IngestJobManager
 from app.services.library import LibraryCatalog
 from app.services.query_logger import JsonlQueryLog, QueryLogRecord, hash_session_id
 from app.services.semantic_cache import CachedAnswer, SemanticCache
@@ -526,48 +524,3 @@ class TestIndexVersion:
         assert settings_fingerprint(make_settings(tmp_path, retrieval_mode="dense")) != base
         monkeypatch.setattr("app.services.index_version.SPARSE_ENCODER_VERSION", "bm25-v9")
         assert settings_fingerprint(make_settings(tmp_path)) != base
-
-
-# ---------------------------------------------------------------------------
-# Ingest jobs
-# ---------------------------------------------------------------------------
-
-
-async def _never_ingested(source_path: str) -> bool:
-    return False
-
-
-async def _noop(request_id: str) -> None:
-    return None
-
-
-class TestIngestJobPaths:
-    def _manager(self, settings: Settings) -> IngestJobManager:
-        settings.ingest_books_dir.mkdir(parents=True, exist_ok=True)
-        (settings.ingest_books_dir / "book.pdf").write_bytes(b"%PDF-1.4")
-        (settings.ingest_books_dir / "notes.txt").write_text("x")
-        return IngestJobManager(lambda p, t: {}, settings, _never_ingested, _noop)
-
-    def test_resolves_relative_names_inside_the_books_folder(self, settings: Settings) -> None:
-        path = self._manager(settings).resolve_source("book.pdf")
-        assert path == (settings.ingest_books_dir / "book.pdf").resolve()
-
-    @pytest.mark.parametrize(
-        ("source", "message"),
-        [("../outside.pdf", "inside"), ("notes.txt", "PDF"), ("missing.pdf", "not found")],
-    )
-    def test_rejects_paths_it_must_not_read(
-        self, settings: Settings, source: str, message: str
-    ) -> None:
-        with pytest.raises(IngestRequestError, match=message):
-            self._manager(settings).resolve_source(source)
-
-    @pytest.mark.asyncio
-    async def test_refuses_an_indexed_book_without_force(self, settings: Settings) -> None:
-        async def _indexed(source_path: str) -> bool:
-            return True
-
-        manager = self._manager(settings)
-        manager._is_ingested = _indexed
-        with pytest.raises(IngestRequestError, match="force_reingest"):
-            await manager.submit(IngestRequest(source_path="book.pdf", book_title="B"), "r")
