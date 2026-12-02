@@ -7,8 +7,9 @@ the ingest job status the API returns (rag_core.jobs).
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -147,6 +148,37 @@ class QueryResponse(BaseModel):
 
     answer: Answer
     request_id: str
+
+
+# ---------------------------------------------------------------------------
+# Feedback
+# ---------------------------------------------------------------------------
+
+FeedbackRating = Literal["up", "down"]
+# Stored as 1 / -1 (feedback.rating).
+RATING_VALUES: dict[str, int] = {"up": 1, "down": -1}
+
+
+class FeedbackRequest(BaseModel):
+    """A reader's verdict on one answer, sent after it arrived."""
+
+    # The answered query's id: Answer.request_id (also the X-Request-ID response header).
+    request_id: str = Field(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    rating: FeedbackRating
+    comment: str | None = Field(None, max_length=2000)
+    # The citation the reader opened, if any: one of the answer's Citation.chunk_id values.
+    chunk_id: UUID | None = None
+
+
+class FeedbackReceipt(BaseModel):
+    """The stored verdict."""
+
+    feedback_id: int
+    request_id: str
+    rating: FeedbackRating
+    comment: str | None = None
+    chunk_id: str | None = None
+    created_at: datetime
 
 
 # ---------------------------------------------------------------------------

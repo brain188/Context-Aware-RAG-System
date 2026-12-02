@@ -21,7 +21,7 @@ from app.dependencies import Services, build_services, warm_models
 from app.errors import MAPPED_EXCEPTIONS, error_response
 from app.middleware import RequestIdMiddleware
 from app.models import ErrorResponse
-from app.routes import health, ingest, jobs, library, query
+from app.routes import feedback, health, ingest, jobs, library, query
 from app.services.index_version import IndexMismatchError, check_index_embedder
 
 logger = get_logger(__name__)
@@ -130,7 +130,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     app = FastAPI(title="Personal RAG", version="0.3.0", lifespan=lifespan)
     app.add_middleware(RequestIdMiddleware)
     _register_exception_handlers(app)
-    for module in (query, ingest, jobs, library, health):
+    for module in (query, feedback, ingest, jobs, library, health):
         app.include_router(module.router)
     return app
 

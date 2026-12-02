@@ -32,6 +32,14 @@ class NotFoundError(LookupError):
     """The requested resource does not exist."""
 
 
+class FeedbackRejectedError(ValueError):
+    """Feedback that contradicts its query (e.g. a chunk the answer did not cite)."""
+
+
+class FeedbackUnavailableError(RuntimeError):
+    """Feedback is stored in Postgres, which is not configured or not reachable."""
+
+
 # Most specific first; the first isinstance match wins.
 _MAPPING: list[tuple[type[Exception], int, str]] = [
     (InputRejectedError, 400, "input_rejected"),
@@ -40,6 +48,8 @@ _MAPPING: list[tuple[type[Exception], int, str]] = [
     (IngestConflictError, 409, "already_ingested"),
     (UploadTooLargeError, 413, "upload_too_large"),
     (IngestUnavailableError, 503, "ingest_unavailable"),
+    (FeedbackRejectedError, 422, "invalid_feedback"),
+    (FeedbackUnavailableError, 503, "feedback_unavailable"),
     # The provider refused this content: rephrasing can help, retrying cannot.
     (LLMSafetyBlockError, 422, "llm_safety_block"),
     (LLMError, 502, "llm_unavailable"),

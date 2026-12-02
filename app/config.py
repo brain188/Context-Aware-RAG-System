@@ -205,6 +205,11 @@ class Settings(BaseSettings):
     # dropped from the database (with a WARNING) and kept in the JSONL file only.
     query_log_db_queue_size: int = 1000
 
+    # --- Feedback (POST /api/feedback; stored in Postgres next to query_logs) ---
+    # The query row is written in the background just after the answer. Feedback that
+    # arrives first waits this long for it before the request id is called unknown.
+    feedback_query_wait_seconds: float = 3.0
+
     # --- API runtime ---
     warm_models_on_startup: bool = True
     health_timeout_seconds: float = 5.0

@@ -279,6 +279,7 @@ Or run the API and the worker in Docker too:
 | `POST /api/query/sync` | Same, as one JSON response |
 | `GET /api/library` | Indexed books and papers (`source_type`) with their chapters or sections |
 | `GET /api/chunks/{id}` | A cited chunk's stored text, for checking a citation |
+| `POST /api/feedback` | Thumbs up/down on an answer (`request_id`, `rating`, optional `comment` and opened citation `chunk_id`); 201, stored in Postgres |
 | `POST /api/ingest` | Upload a PDF (`file`, `title`, optional `force_reingest`); 202 with the job at once |
 | `GET /api/jobs/{job_id}` | The job's state, stage and progress (0 to 1), and its error if it failed |
 | `GET /health`, `GET /health/live` | Readiness (Qdrant, Redis, embedding model, Postgres) and liveness |
@@ -287,7 +288,7 @@ Or run the API and the worker in Docker too:
 
 `app/db/` holds the tables (`orm.py`), an async engine (`engine.py`) and one repository per
 table group; services never write SQL. Tables: `sources`, `ingestion_runs`,
-`index_versions` (filled from TASKLIST 1.4), `query_logs` and `feedback` (route in 1.7).
+`index_versions` (filled from TASKLIST 1.4), `query_logs`, `feedback` and `papers` (1.6).
 
 - **Query rows never slow or break an answer.** The pipeline hands each record to a
   background writer with a bounded queue. If Postgres is slow or down, rows are late or
@@ -326,6 +327,42 @@ ORDER BY coalesce(f.rating, 0),
          q.top_score ASC NULLS LAST,
          q.created_at DESC
 LIMIT 20;
+```
+
+### Feedback
+
+A reader's verdict on an answer goes to `POST /api/feedback`
+([ADR-0007](docs/adr/0007-feedback-joined-to-query-logs.md)):
+
+```bash
+curl -X POST localhost:8000/api/feedback -H "Content-Type: application/json" \
+     -d '{"request_id": "<answer.request_id>", "rating": "down",
+          "comment": "wrong section", "chunk_id": "<a citation chunk_id>"}'      # 201
+```
+
+- **The verdict is checked against its query log row.** `request_id` is the answer's own
+  (`Answer.request_id`, or the `X-Request-ID` header).
+  - That query's row is written in the background, so feedback waits up to
+    `FEEDBACK_QUERY_WAIT_SECONDS` (3 s) for it. A request id that was never logged gets
+    404.
+  - `chunk_id`, the citation the reader opened, must be one the answer cited; otherwise
+    422.
+- **It needs Postgres.** Without `DATABASE_URL`, the endpoint answers 503.
+- **Every verdict is kept.** Changing your mind adds a row; `worst_queries` lets any
+  thumbs-down win.
+
+Feedback joined to its queries, newest first, and the Phase 3/4 training export:
+
+```bash
+python -m evaluation.feedback_report                    # or: make feedback
+python -m evaluation.feedback_report --rating down --since 2026-12-01
+python -m evaluation.feedback_report --limit 1000 --jsonl data/feedback.jsonl
+```
+
+```sql
+SELECT f.created_at, f.rating, f.comment, f.chunk_id, q.question, q.status, q.answer
+FROM feedback f LEFT JOIN query_logs q ON q.request_id = f.request_id
+ORDER BY f.created_at DESC;
 ```
 
 ## Evaluation
