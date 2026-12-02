@@ -2,7 +2,7 @@
 # without make: copy the command after the tab).
 PYTHON ?= python
 
-.PHONY: help migrate migration db-sql worst-queries indexes worker
+.PHONY: help migrate migration db-sql worst-queries indexes worker arxiv-sync
 
 help:  ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-15s %s\n", $$1, $$2}'
@@ -24,3 +24,6 @@ indexes:  ## Index builds, and which one serves queries
 
 worker:  ## Run the ingest worker (jobs from POST /api/ingest), one book at a time
 	$(PYTHON) -m pipeline.worker
+
+arxiv-sync:  ## Fetch the last few days of cs.LG metadata into the papers catalog (cron: daily)
+	$(PYTHON) -m pipeline.ingest arxiv --category $(or $(category),cs.LG)

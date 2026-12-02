@@ -223,6 +223,19 @@ class Settings(BaseSettings):
     # Attempts per job; only failures to reach Qdrant are retried, a bad PDF fails at once.
     ingest_max_tries: int = 3
 
+    # --- arXiv papers (pipeline/sources/arxiv_source.py) ---
+    arxiv_api_url: str = "https://export.arxiv.org/api/query"
+    arxiv_oai_url: str = "https://oaipmh.arxiv.org/oai"  # only for a paper's license
+    # arXiv asks for at most one request every 3 seconds, on a single connection.
+    arxiv_request_interval_seconds: float = 3.0
+    arxiv_timeout_seconds: float = 60.0
+    arxiv_page_size: int = 200  # results per search request
+    # Library papers: <arxiv id>v<N>.pdf next to <arxiv id>v<N>.json (its metadata).
+    arxiv_papers_dir: Path = _ROOT / "data" / "papers"
+    # A sync without --since looks back this many days. arXiv announces papers a day or
+    # two after submission, so overlapping windows catch late ones; re-fetches are deduped.
+    arxiv_sync_days: int = 3
+
     # --- Chunking (counted with the embedding model's tokenizer) ---
     chunk_min_tokens: int = 100
     chunk_max_tokens: int = 512  # includes [CLS]/[SEP]; must be <= embedding_max_tokens

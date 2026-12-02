@@ -47,6 +47,12 @@ _PAYLOAD_INDEXES = {
     # Neighbour lookups for context expansion: same section, nearby positions.
     "section_id": PayloadSchemaType.KEYWORD,
     "chunk_index": PayloadSchemaType.INTEGER,
+    # Source filters (contract v2): books vs papers, one paper, date windows, latest N.
+    "source_type": PayloadSchemaType.KEYWORD,
+    "source_id": PayloadSchemaType.KEYWORD,
+    "arxiv_id": PayloadSchemaType.KEYWORD,
+    "categories": PayloadSchemaType.KEYWORD,
+    "published_at": PayloadSchemaType.DATETIME,
 }
 
 
@@ -189,26 +195,35 @@ def delete_book_chunks(
     book_title: str,
     settings: Settings,
     keep_ids: list[str] | None = None,
+    arxiv_id: str | None = None,
 ) -> None:
-    """Delete this book's points, except *keep_ids* (enables idempotent re-ingest).
+    """Delete this document's points, except *keep_ids* (enables idempotent re-ingest).
 
-    Matches the file *or* the title, so a book ingested earlier under another
-    path spelling (e.g. relative before paths were made absolute) is replaced,
-    not duplicated. Ingest upserts the new chunks first and passes their ids
-    here, so a failed upload leaves the previous version in place.
+    A book matches on its file *or* its title, so a book ingested earlier under
+    another path spelling (e.g. relative before paths were made absolute) is
+    replaced, not duplicated; papers are never matched by a book's title. A
+    paper (*arxiv_id* given) matches on its arXiv id, so a new version replaces
+    the old one. Ingest upserts the new chunks first and passes their ids here,
+    so a failed upload leaves the previous version in place.
     """
-    client.delete(
-        collection_name=settings.qdrant_collection,
-        points_selector=Filter(
-            should=[
-                FieldCondition(key="source_path", match=MatchValue(value=source_path)),
-                FieldCondition(key="book", match=MatchValue(value=book_title)),
-            ],
-            must_not=[HasIdCondition(has_id=keep_ids)] if keep_ids else None,
-        ),
-    )
+    same_file = FieldCondition(key="source_path", match=MatchValue(value=source_path))
+    keep = [HasIdCondition(has_id=keep_ids)] if keep_ids else []
+    if arxiv_id is not None:
+        selector = Filter(
+            should=[same_file, FieldCondition(key="arxiv_id", match=MatchValue(value=arxiv_id))],
+            must_not=keep or None,
+        )
+    else:
+        selector = Filter(
+            should=[same_file, FieldCondition(key="book", match=MatchValue(value=book_title))],
+            must_not=[*keep, FieldCondition(key="source_type", match=MatchValue(value="paper"))],
+        )
+    client.delete(collection_name=settings.qdrant_collection, points_selector=selector)
     logger.info(
-        "Cleared existing chunks for book='%s' / source_path='%s'.", book_title, source_path
+        "Cleared earlier chunks of '%s' (source_path='%s'%s).",
+        book_title,
+        source_path,
+        f", arxiv_id={arxiv_id}" if arxiv_id else "",
     )
 
 
@@ -232,7 +247,8 @@ def build_points(
             PointStruct(
                 id=chunk.chunk_id,
                 vector=vectors,
-                payload={**chunk.metadata.model_dump(), "text": chunk.text},
+                # JSON mode: published_at as an RFC 3339 string, as the datetime index reads it.
+                payload={**chunk.metadata.model_dump(mode="json"), "text": chunk.text},
             )
         )
     return points

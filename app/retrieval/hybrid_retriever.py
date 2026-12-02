@@ -4,6 +4,8 @@ One Query API call runs two filtered prefetches — dense (bge embedding) and
 sparse (BM25, IDF applied by Qdrant) — and fuses them server-side with
 reciprocal-rank fusion. Returns ScoredChunks; no generation or reranking here.
 RETRIEVAL_MODE=dense or sparse keeps one branch, to measure each one alone.
+A "latest N papers" filter is first resolved to N arXiv ids by one grouped
+query ordered on published_at.
 Requires Qdrant >= 1.16 (parameterized RRF).
 """
 
@@ -14,7 +16,15 @@ from typing import Any
 from pydantic import ValidationError
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
-from qdrant_client.models import Filter, Prefetch, Rrf, RrfQuery
+from qdrant_client.models import (
+    Direction,
+    Filter,
+    OrderBy,
+    OrderByQuery,
+    Prefetch,
+    Rrf,
+    RrfQuery,
+)
 
 from app.config import Settings, get_logger
 from app.models import Chunk, ChunkMetadata, RetrievalFilter, ScoredChunk
@@ -103,6 +113,12 @@ class HybridRetriever:
         limit = limit or self._candidate_k
         start = time.perf_counter()
 
+        filters = await self.resolve_latest_papers(filters)
+        if filters is not None and filters.arxiv_ids == []:
+            logger.info(
+                "Hybrid retrieval: no paper matches the filters", extra={"request_id": request_id}
+            )
+            return []
         qdrant_filter = to_qdrant_filter(filters)
         prefetch = []
         if self._mode != "sparse":
@@ -150,6 +166,35 @@ class HybridRetriever:
             extra={"request_id": request_id},
         )
         return results
+
+    async def resolve_latest_papers(
+        self, filters: RetrievalFilter | None
+    ) -> RetrievalFilter | None:
+        """Turn latest_papers=N into the arXiv ids of the N most recently published papers
+        that match the other filters (unchanged when latest_papers is not set).
+
+        Raises:
+            VectorStoreError: if Qdrant fails.
+        """
+        if filters is None or filters.latest_papers is None:
+            return filters
+        candidates = filters.model_copy(update={"latest_papers": None, "arxiv_ids": None})
+        candidates = candidates.model_copy(update={"source_type": "paper"})
+        try:
+            response = await self._client.query_points_groups(
+                collection_name=self._collection,
+                group_by="arxiv_id",
+                query=OrderByQuery(order_by=OrderBy(key="published_at", direction=Direction.DESC)),
+                query_filter=to_qdrant_filter(candidates),
+                limit=filters.latest_papers,
+                group_size=1,
+                with_payload=False,
+            )
+        except UnexpectedResponse as exc:
+            raise VectorStoreError(_describe_qdrant_error(exc, self._collection)) from exc
+        except ResponseHandlingException as exc:
+            raise VectorStoreError(f"Qdrant latest-papers query failed: {exc}") from exc
+        return filters.model_copy(update={"arxiv_ids": [str(g.id) for g in response.groups]})
 
     def _prefetch(self, query: Any, using: str, qdrant_filter: Filter | None) -> Prefetch:
         return Prefetch(query=query, using=using, filter=qdrant_filter, limit=self._candidate_k)

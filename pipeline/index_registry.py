@@ -11,7 +11,7 @@ Qdrant is the source of truth. Each build records itself in its collection
 metadata:
 - the embedder, BM25 and chunking stamps (app/services/index_version.py);
 - its status: building, ready, failed or retired;
-- the books it holds, with each file's sha256;
+- the documents it holds (books and papers), with each file's sha256;
 - a corpus manifest hash and a chunking config hash;
 - when it was created and promoted, and which build it replaced.
 When DATABASE_URL is set, the same record is mirrored to the Postgres
@@ -22,6 +22,8 @@ CLI (run from the project root):
     python -m pipeline.index_registry list
     python -m pipeline.index_registry build --set chunk_max_tokens=384   # same books, new chunks
     python -m pipeline.index_registry build --books books.json           # [{"path", "title"}]
+A rebuild re-ingests papers too: their arXiv metadata is read from the .json
+saved next to each PDF (pipeline/sources/arxiv_source.py).
     python -m evaluation.run_eval --set qdrant_collection=chunks_v2      # compare before promoting
     python -m pipeline.index_registry promote chunks_v2
     python -m pipeline.index_registry rollback
@@ -60,7 +62,9 @@ from qdrant_client.models import (
     DeleteAlias,
     DeleteAliasOperation,
 )
+from rag_core.papers import PaperMetadata
 
+from pipeline.sources.arxiv_source import read_metadata
 from pipeline.vector_store import ensure_collection, get_client
 
 logger = get_logger(__name__)
@@ -83,15 +87,26 @@ class RegistryError(RuntimeError):
 class IngestFn(Protocol):
     """pipeline.ingest.ingest_book: ingest one PDF into *collection*, return its summary."""
 
-    def __call__(self, pdf_path: str | Path, book_title: str, *, collection: str) -> dict: ...
+    def __call__(
+        self,
+        pdf_path: str | Path,
+        book_title: str,
+        *,
+        collection: str,
+        paper: PaperMetadata | None = None,
+    ) -> dict: ...
 
 
 @dataclass(frozen=True)
 class BookSource:
-    """One book of a corpus: the file and the title its chunks carry."""
+    """One document of a corpus: the file and the title its chunks carry.
+
+    *arxiv_id* is set for a paper; its metadata is read from beside the PDF when building.
+    """
 
     title: str
     source_path: str
+    arxiv_id: str | None = None
 
 
 @dataclass
@@ -211,7 +226,7 @@ def corpus_of(client: QdrantClient, name: str) -> list[BookSource]:
     """The books in a build: from its metadata, or from its points if it has none recorded."""
     recorded = _metadata(client, name).get(BOOKS_KEY)
     if recorded:
-        return [BookSource(b["title"], b["source_path"]) for b in recorded]
+        return [BookSource(b["title"], b["source_path"], b.get("arxiv_id")) for b in recorded]
     return [BookSource(title, path) for path, (title, _) in _books_in_points(client, name).items()]
 
 
@@ -278,15 +293,24 @@ def write_target(client: QdrantClient, settings: Settings) -> str:
 
 
 def record_book(client: QdrantClient, name: str, book: dict[str, Any]) -> None:
-    """Add or replace *book* ({title, source_path, sha256, chunks}) in the build's record.
+    """Add or replace *book* ({title, source_path, sha256, chunks, ...}) in the build's record.
 
-    A book is replaced when its file or its title matches, as ingest replaces its chunks.
+    The entry it replaces is the one ingest replaced the chunks of: a book with the same
+    file or title, or a paper with the same arXiv id (any version).
     """
-    books = [
-        b
-        for b in _metadata(client, name).get(BOOKS_KEY, [])
-        if b.get("source_path") != book["source_path"] and b.get("title") != book["title"]
-    ]
+
+    def replaced(entry: dict[str, Any]) -> bool:
+        if book.get("arxiv_id"):
+            return entry.get("arxiv_id") == book["arxiv_id"] or (
+                entry.get("source_path") == book["source_path"]
+            )
+        if entry.get("type") == "paper":
+            return entry.get("source_path") == book["source_path"]
+        return entry.get("source_path") == book["source_path"] or (
+            entry.get("title") == book["title"]
+        )
+
+    books = [b for b in _metadata(client, name).get(BOOKS_KEY, []) if not replaced(b)]
     books.append(book)
     books.sort(key=lambda b: str(b.get("title")))
     _set_metadata(client, name, {BOOKS_KEY: books, MANIFEST_KEY: corpus_manifest_hash(books)})
@@ -309,12 +333,17 @@ def build(
     missing = [b.source_path for b in books if not Path(b.source_path).is_file()]
     if missing:
         raise RegistryError(f"Files not found on this machine: {', '.join(missing)}")
+    papers = _paper_metadata(books)
     name = next_build_name(client, settings)
     create_build(client, settings, name, status="building")
     mirror_build(client, settings, name)
     try:
         for book in books:
-            summary = ingest(book.source_path, book.title, collection=name)
+            paper = papers.get(book.source_path)
+            if paper is not None:
+                summary = ingest(book.source_path, book.title, collection=name, paper=paper)
+            else:
+                summary = ingest(book.source_path, book.title, collection=name)
             if summary.get("status") != "ok":
                 raise RegistryError(
                     f"'{book.title}' failed: {summary.get('detail') or 'see the log'}"
@@ -329,6 +358,30 @@ def build(
     result = get_build(client, settings, name)
     logger.info("Index build '%s' ready: %d books, %d points.", name, len(books), result.points)
     return result
+
+
+def _paper_metadata(books: list[BookSource]) -> dict[str, PaperMetadata]:
+    """source_path -> metadata of each paper in *books*, read from beside its PDF.
+
+    Raises:
+        RegistryError: if a paper's metadata file is missing.
+    """
+    found: dict[str, PaperMetadata] = {}
+    missing: list[str] = []
+    for book in books:
+        if book.arxiv_id is None:
+            continue
+        paper = read_metadata(Path(book.source_path))
+        if paper is None:
+            missing.append(book.source_path)
+        else:
+            found[book.source_path] = paper
+    if missing:
+        raise RegistryError(
+            "No arXiv metadata (.json) next to: " + ", ".join(missing) + ". Re-add those "
+            "papers with `python -m pipeline.ingest arxiv --ids ...`."
+        )
+    return found
 
 
 # ---------------------------------------------------------------------------

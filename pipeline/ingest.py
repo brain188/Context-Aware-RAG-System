@@ -1,12 +1,13 @@
 """Offline ingestion pipeline entrypoint.
 
-Orchestrates the full flow for one or more PDF books:
+Orchestrates the full flow for one or more PDF books, or an arXiv paper:
     raw PDFs → extract → parse structure → preprocess → chunk →
     deduplicate → embed → upsert into Qdrant (dense + BM25 sparse vectors).
 
-Idempotent per book: re-ingesting a book upserts the new chunks, then deletes
-the book's older points (keyed on source_path or title), so chunks are never
-duplicated and a failed upload leaves the previous version queryable.
+Idempotent per document: re-ingesting upserts the new chunks, then deletes the
+document's older points (a book's by source_path or title, a paper's by arXiv
+id, so a new version replaces the old), so chunks are never duplicated and a
+failed upload leaves the previous version queryable.
 
 A book goes into the index build the app is serving (the collection behind the
 QDRANT_COLLECTION alias), unless a build is named: pipeline/index_registry.py
@@ -16,6 +17,8 @@ book (title, path, file sha256, chunk count) in its metadata.
 CLI usage (run from the project root):
     python -m pipeline.ingest --path /books/prml.pdf --title "PRML"
     python -m pipeline.ingest --path /books/           # ingest all PDFs in folder
+    python -m pipeline.ingest arxiv --ids 1706.03762 2005.11401   # papers: see pipeline/papers.py
+    python -m pipeline.ingest arxiv --category cs.LG --since 2026-11-28
 """
 
 import argparse
@@ -25,12 +28,13 @@ from collections.abc import Callable
 from pathlib import Path
 
 from app.config import get_logger, get_settings
+from rag_core.papers import PaperMetadata
 
-from pipeline.chunker import chunk_document
+from pipeline.chunker import chunk_document, link_neighbours, stamp_source
 from pipeline.deduplicator import deduplicate
 from pipeline.embedder import embed_chunks
 from pipeline.extractors.pdf_extractor import extract_pdf
-from pipeline.extractors.structure_parser import parse_structure
+from pipeline.extractors.structure_parser import parse_paper_structure, parse_structure
 from pipeline.index_registry import file_sha256, mirror_build, record_book, write_target
 from pipeline.preprocessor import preprocess_document
 from pipeline.vector_store import delete_book_chunks, ensure_collection, get_client, upsert_chunks
@@ -64,18 +68,22 @@ def ingest_book(
     *,
     collection: str | None = None,
     on_stage: StageCallback | None = None,
+    paper: PaperMetadata | None = None,
 ) -> dict:
-    """Run the full ingestion pipeline for one PDF book.
+    """Run the full ingestion pipeline for one PDF: a book, or with *paper*, an arXiv paper.
 
     Args:
         pdf_path: Path to the PDF file.
-        book_title: Human-readable title used as the book metadata key.
+        book_title: Human-readable title used as the document's metadata key.
         collection: The index build to write to; None = the one serving queries.
         on_stage: Told each stage and the overall progress; must not raise.
+        paper: The paper's arXiv metadata. Its sections are parsed as a paper's, its
+            references kept out of the chunks, and its chunks carry the metadata.
 
     Returns:
         Summary dict: book_title, chunks_indexed, chunks_skipped_duplicate,
-        elapsed_seconds, status ("ok" | "error"), collection, and optional detail.
+        elapsed_seconds, status ("ok" | "error"), collection, source_id, references
+        (a paper's reference list, else []), and optional detail.
 
     Raises:
         CollectionSchemaError: if the build was made with another embedder, BM25
@@ -103,10 +111,16 @@ def ingest_book(
     build_settings = settings.model_copy(update={"qdrant_collection": target})
     ensure_collection(client, build_settings)
 
+    sha256 = file_sha256(pdf_path) or ""
+    source_id = paper.source_id if paper else f"book:{sha256[:16]}"
+
     stage("extract")
     extracted = extract_pdf(pdf_path)
     stage("structure")
-    parsed = parse_structure(extracted, book_title)
+    if paper is not None:
+        parsed = parse_paper_structure(extracted, book_title, paper.abstract or None)
+    else:
+        parsed = parse_structure(extracted, book_title)
     cleaned = preprocess_document(parsed)
     stage("chunk")
     chunks = chunk_document(cleaned)
@@ -121,12 +135,16 @@ def ingest_book(
             "status": "error",
             "detail": "No chunks produced",
             "collection": target,
+            "source_id": source_id,
+            "references": [],
         }
 
     stage("dedup")
     total_before_dedup = len(chunks)
     chunks = deduplicate(chunks)
     skipped = total_before_dedup - len(chunks)
+    link_neighbours(chunks)  # again: deduplication may have dropped a neighbour
+    stamp_source(chunks, source_id=source_id, index_version=target, paper=paper)
 
     stage("embed")
     chunks = embed_chunks(chunks, on_progress=lambda done: stage("embed", done))
@@ -134,13 +152,28 @@ def ingest_book(
     # New chunks first, then drop the old ones: a failed upload keeps the previous version.
     stage("upload")
     written = upsert_chunks(client, chunks, build_settings)
-    delete_book_chunks(client, str(pdf_path), book_title, build_settings, keep_ids=written)
+    delete_book_chunks(
+        client,
+        str(pdf_path),
+        book_title,
+        build_settings,
+        keep_ids=written,
+        arxiv_id=paper.arxiv_id if paper else None,
+    )
     book = {
         "title": book_title,
         "source_path": str(pdf_path),
-        "sha256": file_sha256(pdf_path),
+        "sha256": sha256 or None,
         "chunks": len(written),
+        "type": "paper" if paper else "book",
+        "source_id": source_id,
     }
+    if paper is not None:
+        book |= {
+            "arxiv_id": paper.arxiv_id,
+            "version": paper.version,
+            "published_at": paper.published_at.isoformat(),
+        }
     stage("finalize")
     record_book(client, target, book)
     if collection is None:
@@ -162,6 +195,9 @@ def ingest_book(
         "elapsed_seconds": elapsed,
         "status": "ok",
         "collection": target,
+        "source_id": source_id,
+        "sha256": sha256 or None,
+        "references": parsed.references,
     }
 
 
@@ -171,7 +207,14 @@ def ingest_book(
 
 
 def _cli() -> None:
-    parser = argparse.ArgumentParser(description="Ingest PDF books into the RAG vector store.")
+    if sys.argv[1:2] == ["arxiv"]:
+        from pipeline.papers import cli as arxiv_cli  # the arXiv subcommand
+
+        sys.exit(arxiv_cli(sys.argv[2:]))
+    parser = argparse.ArgumentParser(
+        description="Ingest PDF books into the RAG vector store. "
+        "For arXiv papers: python -m pipeline.ingest arxiv --help"
+    )
     parser.add_argument("--path", required=True, help="PDF file or folder of PDFs.")
     parser.add_argument("--title", help="Book title (required for a single file).")
     args = parser.parse_args()

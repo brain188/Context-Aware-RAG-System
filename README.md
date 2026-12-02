@@ -1,7 +1,8 @@
 # Personal Context-Aware RAG System
 
-A retrieval-augmented generation system over a personal library of ML textbooks.
-Answers questions with **verifiable citations** down to book, chapter, section, and page.
+A retrieval-augmented generation system over a personal library of ML textbooks and
+arXiv papers. Answers questions with **verifiable citations** down to book, chapter,
+section, and page (`arXiv:1706.03762 §3.2 p.5` for a paper).
 
 ## Status
 
@@ -39,7 +40,7 @@ changing it needs a new index build) and the ingest job contract.
 ```
 app/         FastAPI service: config, schemas, retrieval, generation, routes
 pipeline/    Ingestion: PDF → structured, deduplicated, embedded chunks; the ingest worker
-libs/        rag_core: contracts shared by app/ and pipeline/ (chunks, ingest jobs)
+libs/        rag_core: contracts shared by app/ and pipeline/ (chunks, ingest jobs, papers)
 evaluation/  Question set, metrics, eval runner, dated reports
 infra/       Docker Compose stacks and the environment contract
 migrations/  Alembic migrations for the Postgres metadata store (app/db/)
@@ -92,6 +93,40 @@ From the command line, for local folders (no queue, no worker):
 python -m pipeline.ingest --path books/                      # every PDF in a folder
 python -m pipeline.ingest --path books/bishop.pdf --title "Bishop PRML"   # one book
 ```
+
+### arXiv papers
+
+Papers come from the arXiv API in two tiers
+([ADR-0006](docs/adr/0006-arxiv-papers-as-a-second-source.md)):
+
+```bash
+python -m pipeline.ingest arxiv --ids 1706.03762 2005.11401v4     # add to the library (full text)
+python -m pipeline.ingest arxiv --category cs.LG                  # daily sync: metadata + abstracts
+python -m pipeline.ingest arxiv --category cs.LG --since 2026-11-01 --until 2026-11-30
+python -m pipeline.ingest arxiv --query 'abs:"retrieval augmented"' --since 2026-11-01
+python -m pipeline.ingest arxiv --ids 2401.12345 --metadata-only  # catalog only
+```
+
+- **A sync fills the catalog.** `--category` and `--query` store the metadata and
+  abstract of every paper submitted in the window in the Postgres `papers` table. This
+  is the candidate pool for recommendations; nothing is embedded.
+  - It needs `DATABASE_URL` and `make migrate`.
+  - Without `--since`, it looks back `ARXIV_SYNC_DAYS` (3). Re-fetched papers are
+    deduplicated on id and version, so daily runs can overlap.
+  - Schedule it with `infra/cron/arxiv-sync.cron` (cron or Windows Task Scheduler), or run
+    `make arxiv-sync`.
+- **Adding a paper indexes its full text.** `--ids` fetches the license and the PDF into
+  `data/papers/` (`<id>vN.pdf` plus its metadata in `<id>vN.json`). It ingests the paper
+  into the serving build and records it in the catalog.
+  - A version already indexed is skipped; `--force` re-ingests it.
+  - A newer version replaces the older one's chunks.
+- **What gets chunked.** Each section keeps its printed number, and the arXiv abstract
+  replaces the title page. The reference list is cut from the chunks and stored on the
+  paper's catalog row, with the arXiv ids it cites.
+- **Rate limit.** Every request is spaced 3 s apart, as arXiv's API terms ask.
+
+Queries can be limited to papers with the `source_type`, `published_after` and
+`latest_papers` fields (see [Running the API](#running-the-api-and-ui)).
 
 Ingestion is idempotent per book: re-running one book replaces its chunks rather than
 duplicating them, so new books can be added without reprocessing the library. Books go
@@ -219,6 +254,11 @@ python -m pipeline.index_registry adopt rag_chunks
 
 On a fresh install the first ingested book creates `chunks_v1` and points the alias at it.
 
+**Chunk contract v2 (papers) needs one rebuild.** `CHUNK_SCHEMA_VERSION` is now 2: every
+chunk names its source, its neighbours and its build. Ingest refuses to add v2 chunks to
+a build made with v1, so rebuild the books once (`build`, compare, `promote`) before
+adding papers or uploading books. The old build keeps answering until then.
+
 ## Running the API and UI
 
 ```bash
@@ -235,8 +275,9 @@ Or run the API and the worker in Docker too:
 | Endpoint | Purpose |
 |----------|---------|
 | `POST /api/query` | Ask a question; SSE stream of `token` events, then one `answer` (or `error`) |
+| | Optional scope: `book_filter`, `chapter_filter`, `page_from`/`page_to`, `source_type` (`book`/`paper`), `published_after` (YYYY-MM-DD), `latest_papers` (N newest papers) |
 | `POST /api/query/sync` | Same, as one JSON response |
-| `GET /api/library` | Indexed books and chapters |
+| `GET /api/library` | Indexed books and papers (`source_type`) with their chapters or sections |
 | `GET /api/chunks/{id}` | A cited chunk's stored text, for checking a citation |
 | `POST /api/ingest` | Upload a PDF (`file`, `title`, optional `force_reingest`); 202 with the job at once |
 | `GET /api/jobs/{job_id}` | The job's state, stage and progress (0 to 1), and its error if it failed |

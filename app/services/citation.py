@@ -3,6 +3,9 @@
 The model sees retrieved chunks as numbered sources ([S1], [S2], …) and cites
 them inline. Citations are built only from markers that point at a source we
 actually provided, so a citation can never name a page that was not retrieved.
+
+A book is cited as "Book → Chapter → pp. 12–14"; a paper as
+"arXiv:1706.03762 §3.2 p.5", its section number read from the section title.
 """
 
 import re
@@ -10,6 +13,8 @@ import re
 from app.models import ChunkMetadata, Citation, ScoredChunk
 
 _MARKER_RE = re.compile(r"\[S(\d+)\]")
+# "3.2 Attention" -> "3.2"; "A.1 Proofs" -> "A.1" (the parser keeps the printed number).
+_SECTION_NUMBER_RE = re.compile(r"^((?:\d{1,2}|[A-Z])(?:\.\d{1,2}){0,3})\.?\s")
 
 
 def source_marker(index: int) -> str:
@@ -24,9 +29,36 @@ def page_range(page_start: int, page_end: int) -> str:
     return f"pp. {page_start}–{page_end}"
 
 
+def section_number(section: str) -> str | None:
+    """The printed number of a section title ("3.2 Attention" -> "3.2"), if it has one."""
+    match = _SECTION_NUMBER_RE.match(section)
+    return match.group(1) if match else None
+
+
+def _paper_pages(page_start: int, page_end: int) -> str:
+    if page_end <= page_start:
+        return f"p.{page_start}"
+    return f"pp.{page_start}–{page_end}"
+
+
 def citation_label(meta: ChunkMetadata) -> str:
-    """Human-readable location: Book → Chapter → page range."""
+    """Human-readable location: "Book → Chapter → pp. x–y", or "arXiv:ID §3.2 p.5"."""
+    if meta.source_type == "paper" and meta.arxiv_id:
+        number = section_number(meta.section)
+        where = f"§{number}" if number else meta.section
+        return f"arXiv:{meta.arxiv_id} {where} {_paper_pages(meta.page_start, meta.page_end)}"
     return f"{meta.book} → {meta.chapter} → {page_range(meta.page_start, meta.page_end)}"
+
+
+def _paper_byline(meta: ChunkMetadata) -> str:
+    """'arXiv:1706.03762, Vaswani et al., 2017' for a source header."""
+    parts = [f"arXiv:{meta.arxiv_id}"]
+    if meta.authors:
+        surname = meta.authors[0].split()[-1]
+        parts.append(f"{surname} et al." if len(meta.authors) > 1 else surname)
+    if meta.published_at is not None:
+        parts.append(str(meta.published_at.year))
+    return ", ".join(parts)
 
 
 def format_sources(chunks: list[ScoredChunk]) -> str:
@@ -34,10 +66,14 @@ def format_sources(chunks: list[ScoredChunk]) -> str:
     blocks = []
     for i, scored in enumerate(chunks, start=1):
         meta = scored.chunk.metadata
-        header = (
-            f"{source_marker(i)} {meta.book} | {meta.chapter} | {meta.section} | "
-            f"{page_range(meta.page_start, meta.page_end)}"
-        )
+        pages = page_range(meta.page_start, meta.page_end)
+        if meta.source_type == "paper" and meta.arxiv_id:
+            header = (
+                f"{source_marker(i)} Paper: {meta.book} ({_paper_byline(meta)}) | "
+                f"{meta.section} | {pages}"
+            )
+        else:
+            header = f"{source_marker(i)} {meta.book} | {meta.chapter} | {meta.section} | {pages}"
         blocks.append(f"{header}\n{scored.chunk.text.strip()}")
     return "\n\n".join(blocks)
 
@@ -100,6 +136,8 @@ def finalize_citations(text: str, chunks: list[ScoredChunk]) -> tuple[str, list[
                 score=scored.score,
                 label=citation_label(meta),
                 marker=source_marker(index),
+                source_type=meta.source_type,
+                arxiv_id=meta.arxiv_id,
             )
         )
     return cleaned.strip(), citations

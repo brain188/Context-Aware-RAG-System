@@ -1,4 +1,4 @@
-"""What is indexed: books, their chapters, and individual chunks.
+"""What is indexed: books and papers, their chapters, and individual chunks.
 
 Feeds the UI's filters, the query router's book list, and citation checking.
 Book and chapter listing use Qdrant facets, which on a server need the keyword
@@ -30,12 +30,20 @@ class LibraryCatalog:
         self._collection = settings.qdrant_collection
 
     async def books(self) -> list[BookInfo]:
-        """Every indexed book with its chunk count and chapters, sorted by title.
+        """Every indexed book and paper with its chunk count and chapters, sorted by title.
 
         Raises:
             VectorStoreError: if Qdrant fails (e.g. payload indexes are missing).
         """
         book_hits = await self._facet("book")
+        paper_filter = Filter(
+            must=[FieldCondition(key="source_type", match=MatchValue(value="paper"))]
+        )
+        try:
+            papers = {str(hit.value) for hit in await self._facet("book", paper_filter)}
+        except VectorStoreError as exc:  # a build from before papers: no source_type index
+            logger.warning("Could not tell papers from books (%s); listing all as books.", exc)
+            papers = set()
         books = []
         for hit in book_hits:
             title = str(hit.value)
@@ -48,6 +56,7 @@ class LibraryCatalog:
                     title=title,
                     chunk_count=hit.count,
                     chapters=sorted(str(c.value) for c in chapter_hits),
+                    source_type="paper" if title in papers else "book",
                 )
             )
         return sorted(books, key=lambda b: b.title.lower())

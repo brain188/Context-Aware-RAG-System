@@ -18,7 +18,7 @@ from app.config import Settings, normalize_database_url
 from app.db.orm import Base
 
 _ROOT = Path(__file__).resolve().parent.parent
-TABLES = {"sources", "ingestion_runs", "index_versions", "query_logs", "feedback"}
+TABLES = {"sources", "papers", "ingestion_runs", "index_versions", "query_logs", "feedback"}
 
 
 def _config(url: str) -> Config:

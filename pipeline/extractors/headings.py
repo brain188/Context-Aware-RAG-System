@@ -47,7 +47,7 @@ class Heading:
     title: str
 
 
-def _norm(text: str) -> str:
+def norm(text: str) -> str:
     """Casefolded alphanumerics only, so spacing, punctuation, and quote styles don't matter."""
     return "".join(ch for ch in unicodedata.normalize("NFKC", text).casefold() if ch.isalnum())
 
@@ -86,7 +86,7 @@ def _title_starts_at(lines: list[PageLine], i: int, target: str) -> bool:
     for j in range(i, min(i + _MAX_TITLE_LINES, len(lines))):
         if lines[j][0] != page:
             return False
-        printed += _norm(lines[j][1].text)
+        printed += norm(lines[j][1].text)
         if not printed or not target.startswith(printed):
             return False
         if printed == target:
@@ -100,10 +100,10 @@ def _title_targets(title: str) -> set[str]:
     "Chapter 3: Kernels" may be printed as is, as "Kernels", or as "3" above "Kernels".
     """
     bare = _RE_LEADING_NUMBER.sub("", title)
-    forms = {_norm(title), _norm(bare)}
+    forms = {norm(title), norm(bare)}
     number = _RE_LEADING_NUMBER.match(title)
     if number:
-        forms.add(_norm(number.group(2) + bare))
+        forms.add(norm(number.group(2) + bare))
     return forms - {""}
 
 
@@ -164,7 +164,7 @@ def toc_headings(toc: list[TocEntry], lines: list[PageLine], name: str) -> list[
 # ---------------------------------------------------------------------------
 
 
-def _reads_like_title(text: str) -> bool:
+def reads_like_title(text: str) -> bool:
     """Short, starts with a letter or digit, mostly letters, and not code."""
     if not 2 <= len(text) <= 120 or len(text.split()) > 15:
         return False
@@ -178,7 +178,7 @@ def _reads_like_title(text: str) -> bool:
 
 def _is_candidate(line: LineInfo, body: float) -> bool:
     """A paragraph-opening line set apart by size or weight that reads like a title."""
-    if line.is_mono or not line.block_start or not _reads_like_title(line.text):
+    if line.is_mono or not line.block_start or not reads_like_title(line.text):
         return False
     if _RE_CHAPTER_KEYWORD.match(line.text) or line.font_size >= body * 1.2:
         return True
@@ -195,7 +195,7 @@ def _is_chapter_number(lines: list[PageLine], i: int, body: float) -> bool:
     if line.font_size < body * 1.5 or i + 1 >= len(lines):
         return False
     next_page, title = lines[i + 1]
-    return next_page == page and not title.is_mono and _reads_like_title(title.text)
+    return next_page == page and not title.is_mono and reads_like_title(title.text)
 
 
 def _level(text: str, font_size: float, body: float) -> int:
@@ -238,10 +238,10 @@ def font_headings(lines: list[PageLine], body_font_size: float) -> list[Heading]
         i += extra + 1
 
     pages_per_title = Counter()
-    for title, page in {(_norm(t), p) for _, t, _, p in found}:
+    for title, page in {(norm(t), p) for _, t, _, p in found}:
         pages_per_title[title] += 1
     return [
         Heading(line_index=i, level=_level(title, line.font_size, body_font_size), title=title)
         for i, title, line, _ in found
-        if pages_per_title[_norm(title)] < _RUNNING_HEADER_PAGES
+        if pages_per_title[norm(title)] < _RUNNING_HEADER_PAGES
     ]

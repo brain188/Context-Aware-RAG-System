@@ -96,4 +96,5 @@ def preprocess_document(doc: ParsedDocument) -> ParsedDocument:
         book_title=doc.book_title,
         source_path=doc.source_path,
         sections=cleaned_sections,
+        references=doc.references,
     )

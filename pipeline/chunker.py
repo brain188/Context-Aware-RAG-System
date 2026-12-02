@@ -4,8 +4,11 @@ Splits overlong sections into sub-chunks with overlap; accumulates small
 sections until they reach the configured minimum. Every emitted Chunk carries
 complete ChunkMetadata (book, chapter, section, page range, source_path, hash).
 The table of contents and the index are not chunked (see _NAVIGATION_CHAPTERS).
-Each chunk records its section (section_id) and its position in the book
-(chunk_index), so the app can add a hit's neighbours to the answer context.
+Each chunk records its section (section_id), its position in the document
+(chunk_index) and the chunks before and after it (prev/next_chunk_id), so the
+app can add a hit's neighbours to the answer context. Ingest then stamps the
+source (stamp_source): which document, which build, and for a paper its arXiv
+metadata.
 
 Sizes are counted with the embedding model's own tokenizer, not a generic one:
 the model silently truncates past EMBEDDING_MAX_TOKENS, and generic counts
@@ -23,7 +26,8 @@ from functools import lru_cache
 
 from app.config import get_logger, get_settings
 from huggingface_hub import hf_hub_download
-from rag_core.chunk import Chunk, ChunkMetadata
+from rag_core.chunk import CHUNK_SCHEMA_VERSION, Chunk, ChunkMetadata
+from rag_core.papers import PaperMetadata
 from tokenizers import Tokenizer
 
 from pipeline.extractors.structure_parser import ParsedDocument, StructuredSection
@@ -183,6 +187,7 @@ def _make_chunk(
         source_path=doc.source_path,
         content_hash=_sha256(text),
         section_id=sid,
+        schema_version=CHUNK_SCHEMA_VERSION,
     )
     return Chunk(text=text, metadata=metadata)
 
@@ -291,8 +296,7 @@ def chunk_document(doc: ParsedDocument) -> list[Chunk]:
     flush_buffer()
 
     _assert_fits_model(chunks, settings.chunk_max_tokens)
-    for index, chunk in enumerate(chunks):  # reading order, for neighbour lookups
-        chunk.metadata.chunk_index = index
+    link_neighbours(chunks)
 
     elapsed = time.perf_counter() - start_time
     logger.info(
@@ -304,3 +308,37 @@ def chunk_document(doc: ParsedDocument) -> list[Chunk]:
         elapsed,
     )
     return chunks
+
+
+def link_neighbours(chunks: list[Chunk]) -> None:
+    """Number *chunks* in reading order and link each to the chunks before and after it.
+
+    Run again after deduplication, so no link points at a dropped chunk.
+    """
+    for index, chunk in enumerate(chunks):
+        chunk.metadata.chunk_index = index
+        chunk.metadata.prev_chunk_id = chunks[index - 1].chunk_id if index > 0 else None
+        nxt = chunks[index + 1].chunk_id if index + 1 < len(chunks) else None
+        chunk.metadata.next_chunk_id = nxt
+
+
+def stamp_source(
+    chunks: list[Chunk],
+    *,
+    source_id: str,
+    index_version: str,
+    paper: PaperMetadata | None = None,
+) -> None:
+    """Record on every chunk which document it came from, the build it goes into, and for
+    a paper its arXiv metadata."""
+    for chunk in chunks:
+        meta = chunk.metadata
+        meta.source_id = source_id
+        meta.index_version = index_version
+        if paper is not None:
+            meta.source_type = "paper"
+            meta.arxiv_id = paper.arxiv_id
+            meta.authors = list(paper.authors)
+            meta.published_at = paper.published_at
+            meta.categories = list(paper.categories)
+            meta.license = paper.license

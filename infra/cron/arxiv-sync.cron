@@ -1,0 +1,6 @@
+# Daily arXiv metadata sync (TASKLIST 1.6; moves to Airflow in Phase 4).
+# Install with `crontab -e` and adjust the path. Each run looks back ARXIV_SYNC_DAYS days;
+# papers fetched twice are deduplicated, so overlapping runs are safe.
+# Windows (Task Scheduler), with the project path filled in:
+#   schtasks /Create /SC DAILY /ST 07:30 /TN "rag-arxiv-sync" /TR "cmd /c cd /d C:\path\to\production-rag-system &&.venv\Scripts\python.exe -m pipeline.ingest arxiv --category cs.LG >> data\arxiv-sync.log 2>&1"
+30 7 * * *  cd /path/to/production-rag-system && .venv/bin/python -m pipeline.ingest arxiv --category cs.LG >> data/arxiv-sync.log 2>&1

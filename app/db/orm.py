@@ -1,4 +1,5 @@
-"""Tables of the metadata store: sources, ingestion runs, index versions, queries, feedback.
+"""Tables of the metadata store: sources, papers, ingestion runs, index versions, queries,
+feedback.
 
 Qdrant holds the chunks and vectors; these tables hold everything about them that
 is relational or append-only: what was ingested and when, which index build is
@@ -32,6 +33,7 @@ from sqlalchemy import (
     SmallInteger,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -89,7 +91,7 @@ class Base(DeclarativeBase):
 
 
 class Source(Base):
-    """One document in the library: a book now, an arXiv paper"""
+    """One document in the library: a book, or an arXiv paper whose full text is indexed."""
 
     __tablename__ = "sources"
     __table_args__ = (
@@ -110,6 +112,41 @@ class Source(Base):
     ingested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now(), onupdate=_utcnow
+    )
+
+
+class Paper(Base):
+    """One version of an arXiv paper the sync has seen: the cheap tier, metadata and abstract.
+
+    Every paper a sync fetches lands here (the candidate pool for recommendations);
+    only those added to the library have a source_id, a license and their references.
+    """
+
+    __tablename__ = "papers"
+    __table_args__ = (UniqueConstraint("arxiv_id", "version"),)
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    arxiv_id: Mapped[str] = mapped_column(String(32), index=True)  # without version
+    version: Mapped[int] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(Text)
+    authors: Mapped[list[Any]] = mapped_column(default=list)
+    abstract: Mapped[str] = mapped_column(Text, default="")
+    categories: Mapped[list[Any]] = mapped_column(default=list)  # primary first
+    primary_category: Mapped[str | None] = mapped_column(String(32), index=True)
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    license: Mapped[str | None] = mapped_column(String(256))
+    doi: Mapped[str | None] = mapped_column(String(256))
+    comment: Mapped[str | None] = mapped_column(Text)
+    journal_ref: Mapped[str | None] = mapped_column(Text)
+    # Set once the full text is in the library.
+    source_id: Mapped[str | None] = mapped_column(ForeignKey("sources.id", ondelete="SET NULL"))
+    # The paper's reference list as parsed from its PDF, and the arXiv ids it cites
+    # (co-citation signals for recommendations). Empty until it is in the library.
+    reference_list: Mapped[list[Any]] = mapped_column(default=list)
+    cited_arxiv_ids: Mapped[list[Any]] = mapped_column(default=list)
+    fetched_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, server_default=func.now(), onupdate=_utcnow
     )
 

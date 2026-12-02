@@ -7,11 +7,13 @@ the ingest job status the API returns (rag_core.jobs).
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Literal
+
 from pydantic import BaseModel, Field, model_validator
 
 # Re-exported, so app code imports every schema from app.models.
-from rag_core.chunk import CHUNK_SCHEMA_VERSION, Chunk, ChunkMetadata  # noqa: F401
+from rag_core.chunk import CHUNK_SCHEMA_VERSION, Chunk, ChunkMetadata, SourceType  # noqa: F401
 from rag_core.jobs import IngestJobStatus  # noqa: F401
 
 # ---------------------------------------------------------------------------
@@ -41,6 +43,12 @@ def _check_page_range(page_from: int | None, page_to: int | None) -> None:
         raise ValueError(f"page_from ({page_from}) must be <= page_to ({page_to})")
 
 
+def _check_paper_filters(source_type: str | None, latest_papers: int | None) -> None:
+    """Raise ValueError for "latest N papers" restricted to books."""
+    if latest_papers is not None and source_type == "book":
+        raise ValueError("latest_papers selects papers; it cannot go with source_type='book'")
+
+
 class RetrievalFilter(BaseModel):
     """Metadata constraints that scope retrieval; all fields that are set must match (AND)."""
 
@@ -48,10 +56,16 @@ class RetrievalFilter(BaseModel):
     chapter: str | None = Field(None, min_length=1)  # exact chapter heading as ingested
     page_from: int | None = Field(None, ge=1)  # keep chunks overlapping [page_from, page_to]
     page_to: int | None = Field(None, ge=1)
+    source_type: SourceType | None = None  # books only, or papers only
+    published_after: date | None = None  # papers first submitted on or after this day
+    latest_papers: int | None = Field(None, ge=1, le=50)  # the N most recent papers only
+    # The papers latest_papers resolved to; set by retrieval, not by clients.
+    arxiv_ids: list[str] | None = None
 
     @model_validator(mode="after")
-    def _page_range_ordered(self) -> RetrievalFilter:
+    def _ranges_valid(self) -> RetrievalFilter:
         _check_page_range(self.page_from, self.page_to)
+        _check_paper_filters(self.source_type, self.latest_papers)
         return self
 
 
@@ -70,8 +84,11 @@ class Citation(BaseModel):
     page_end: int
     chunk_id: str
     score: float  # rerank score; higher = more relevant
-    label: str = ""  # human-readable "Book → Chapter → pp. x–y"
+    # Human-readable: "Book → Chapter → pp. x–y", or "arXiv:1706.03762 §3.2 p.5" for a paper.
+    label: str = ""
     marker: str = ""  # inline marker used in the answer text, e.g. "[S1]"
+    source_type: SourceType = "book"
+    arxiv_id: str | None = None  # papers: link as https://arxiv.org/abs/<arxiv_id>
 
 
 # ---------------------------------------------------------------------------
@@ -91,11 +108,15 @@ class QueryRequest(BaseModel):
     chapter_filter: str | None = None
     page_from: int | None = Field(None, ge=1)
     page_to: int | None = Field(None, ge=1)
+    source_type: SourceType | None = None  # "book" or "paper"
+    published_after: date | None = None  # papers submitted on or after (YYYY-MM-DD)
+    latest_papers: int | None = Field(None, ge=1, le=50)  # search the N newest papers only
     top_k: int | None = Field(None, ge=1, le=50)
 
     @model_validator(mode="after")
-    def _page_range_ordered(self) -> QueryRequest:
+    def _ranges_valid(self) -> QueryRequest:
         _check_page_range(self.page_from, self.page_to)
+        _check_paper_filters(self.source_type, self.latest_papers)
         return self
 
 
@@ -134,11 +155,12 @@ class QueryResponse(BaseModel):
 
 
 class BookInfo(BaseModel):
-    """One indexed book and its chapters, for populating UI filters."""
+    """One indexed document (book or paper) and its chapters, for populating UI filters."""
 
     title: str
     chunk_count: int
-    chapters: list[str]
+    chapters: list[str]  # a paper's top-level sections
+    source_type: SourceType = "book"
 
 
 class LibraryResponse(BaseModel):
