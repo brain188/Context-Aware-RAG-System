@@ -138,6 +138,7 @@ def finalize_citations(text: str, chunks: list[ScoredChunk]) -> tuple[str, list[
                 marker=source_marker(index),
                 source_type=meta.source_type,
                 arxiv_id=meta.arxiv_id,
+                source_id=meta.source_id,
             )
         )
     return cleaned.strip(), citations

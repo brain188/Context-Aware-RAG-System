@@ -32,6 +32,10 @@ class NotFoundError(LookupError):
     """The requested resource does not exist."""
 
 
+class PrivateModeUnavailableError(ValueError):
+    """A private query was asked for, but no local Ollama model is configured."""
+
+
 class FeedbackRejectedError(ValueError):
     """Feedback that contradicts its query (e.g. a chunk the answer did not cite)."""
 
@@ -44,6 +48,7 @@ class FeedbackUnavailableError(RuntimeError):
 _MAPPING: list[tuple[type[Exception], int, str]] = [
     (InputRejectedError, 400, "input_rejected"),
     (IngestRequestError, 400, "invalid_ingest_request"),
+    (PrivateModeUnavailableError, 400, "private_mode_unavailable"),
     (NotFoundError, 404, "not_found"),
     (IngestConflictError, 409, "already_ingested"),
     (UploadTooLargeError, 413, "upload_too_large"),

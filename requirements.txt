@@ -43,7 +43,7 @@ httpx                 # Ollama client
 # Evaluation: evaluation/ needs nothing extra (the optional judge uses app/llm/)
 
 # Frontend (v1)
-streamlit
+streamlit==1.59.2   # ui/streamlit (also ui/streamlit/requirements.txt)
 
 # Dev / testing
 pytest

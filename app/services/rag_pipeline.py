@@ -100,6 +100,11 @@ class RagPipeline:
         self._llm_model = llm_model
         self._expander = expander  # None: generate from the reranked chunks as they are
 
+    @property
+    def llm_model(self) -> str:
+        """The model that writes this pipeline's answers."""
+        return self._llm_model
+
     def prepare(self, request: QueryRequest, request_id: str) -> PreparedQuery:
         """Screen and normalize the request before anything slow runs.
 

@@ -19,5 +19,6 @@ sqlalchemy[asyncio]==2.0.51
 # threaded DNS lookup, Python 3.11.0); 0.30.0 does not. Retest before upgrading.
 asyncpg==0.30.0
 alembic==1.20.1
+pymupdf==1.28.0   # renders cited pages (GET /api/pages)
 sentence-transformers==5.6.0
 numpy==2.4.6

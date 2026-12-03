@@ -113,6 +113,11 @@ class Settings(BaseSettings):
     groq_base_url: str = "https://api.groq.com/openai/v1"
     anthropic_api_key: str | None = None
     ollama_base_url: str = "http://localhost:11434"
+    # Private mode: a query sent with "private": true runs every LLM call (answer, grading,
+    # rewrites) on this local Ollama model, so no question or excerpt reaches a cloud LLM.
+    # Unset = private mode off. OLLAMA_FAST_MODEL defaults to the same model.
+    ollama_generation_model: str | None = None
+    ollama_fast_model: str | None = None
     llm_max_tokens: int = 2048
     # None = the provider's default (recommended: Gemini 3 and Claude 5 models expect it).
     llm_temperature: float | None = None
@@ -209,6 +214,11 @@ class Settings(BaseSettings):
     # The query row is written in the background just after the answer. Feedback that
     # arrives first waits this long for it before the request id is called unknown.
     feedback_query_wait_seconds: float = 3.0
+
+    # --- Page images (GET /api/pages: a cited page rendered as PNG) ---
+    page_cache_dir: Path = _ROOT / "data" / "page_cache"
+    page_cache_max_mb: int = 512  # oldest images are deleted past this
+    page_render_default_dpi: int = 110
 
     # --- API runtime ---
     warm_models_on_startup: bool = True

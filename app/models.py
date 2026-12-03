@@ -90,6 +90,9 @@ class Citation(BaseModel):
     marker: str = ""  # inline marker used in the answer text, e.g. "[S1]"
     source_type: SourceType = "book"
     arxiv_id: str | None = None  # papers: link as https://arxiv.org/abs/<arxiv_id>
+    # The document's id, for its page images (GET /api/pages); None for chunks indexed
+    # before contract v2.
+    source_id: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -113,6 +116,8 @@ class QueryRequest(BaseModel):
     published_after: date | None = None  # papers submitted on or after (YYYY-MM-DD)
     latest_papers: int | None = Field(None, ge=1, le=50)  # search the N newest papers only
     top_k: int | None = Field(None, ge=1, le=50)
+    # Run every LLM call of this query on the local Ollama model (OLLAMA_GENERATION_MODEL).
+    private: bool = False
 
     @model_validator(mode="after")
     def _ranges_valid(self) -> QueryRequest:
@@ -207,6 +212,14 @@ class ChunkSource(BaseModel):
     chunk_id: str
     text: str
     metadata: ChunkMetadata
+
+
+class ApiInfo(BaseModel):
+    """What this API offers, for clients to adapt to (GET /api/info)."""
+
+    model: str  # "<provider>:<model>" answering by default
+    private_model: str | None = None  # "ollama:<model>" when private mode is on
+    page_images: bool = True
 
 
 # ---------------------------------------------------------------------------

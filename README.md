@@ -11,7 +11,7 @@ section, and page (`arXiv:1706.03762 §3.2 p.5` for a paper).
 | 0 | Foundations — `app/config.py`, `app/models.py`, logging, `.env.example` | Done |
 | 1 | Ingestion pipeline — `pipeline/` | Done |
 | 2 | Retrieval core — `app/retrieval/` | Built; M2 measured by the retrieval eval |
-| 3 | Generation + API — `app/services/`, `app/routes/`, `app/guardrails/`, `frontend/` | Built; M3 not yet verified live |
+| 3 | Generation + API — `app/services/`, `app/routes/`, `app/guardrails/`, `ui/streamlit/` | Built; M3 not yet verified live |
 | 4 | Evaluation — `evaluation/` | Built; M4 needs a first live run |
 | 5 | Agents (optional) — `app/agents/` | Not started |
 
@@ -44,7 +44,7 @@ libs/        rag_core: contracts shared by app/ and pipeline/ (chunks, ingest jo
 evaluation/  Question set, metrics, eval runner, dated reports
 infra/       Docker Compose stacks and the environment contract
 migrations/  Alembic migrations for the Postgres metadata store (app/db/)
-frontend/    Streamlit UI (talks to the API over HTTP only)
+ui/          Streamlit UI (ui/streamlit; talks to the API over HTTP only)
 tests/       Unit + integration tests (Qdrant local mode, fakeredis, fake models)
 ```
 
@@ -266,19 +266,56 @@ docker compose -f infra/docker-compose-dev.yml up -d      # Qdrant + Redis + Pos
 make migrate                                               # or: python -m alembic upgrade head
 uvicorn app.main:app --reload                              # API on :8000 (docs at /docs)
 python -m pipeline.worker                                  # ingest worker (or: make worker)
-streamlit run frontend/streamlit_app.py                    # UI on :8501
+streamlit run ui/streamlit/app.py                          # UI on :8501
 ```
 
 Or run the API and the worker in Docker too:
 `docker compose -f infra/docker-compose-dev.yml --profile app up -d`.
 
+### The UI
+
+`streamlit run ui/streamlit/app.py` opens two pages; set `RAG_API_URL` if the API is not
+on `http://localhost:8000`.
+
+- **Ask.** Answers stream in, with math rendered.
+  - **Citations.** Each citation opens to its source text and, with "Show the page", to
+    the PDF page with the cited lines highlighted. Papers also link to arXiv.
+  - **Feedback.** Thumbs up/down with an optional comment goes to `/api/feedback`. The
+    page you opened is sent with it.
+  - **Session.** The conversation id is kept in the URL (`?session=...`), so a reload
+    keeps the follow-up context. "New conversation" starts another.
+- **The sidebar.**
+  - **Library.** It lists the indexed books and papers.
+  - **Search scope.** Limit the search to books or papers, to chosen titles, a chapter
+    or a page range. For papers, also to those published after a date, or the newest N.
+  - **Model.** Choose the cloud model or private mode.
+- **Upload.** Add a PDF and follow its ingest job until the book is queryable (the
+  worker must be running).
+
+**Page images.** `GET /api/pages` renders the page from the indexed PDF with PyMuPDF and
+caches it under `data/page_cache` (`PAGE_CACHE_MAX_MB`).
+- **No client paths.** The client names the document by `source_id` or by a cited
+  `chunk_id`, never by a path. The file comes from the serving build's record, and only
+  while its sha256 still matches what was indexed.
+- **Docker.** In Docker, the API sees only the PDFs mounted into its container.
+
+**Private mode.** Set `OLLAMA_GENERATION_MODEL` (e.g. `qwen3:8b`, after `ollama pull`).
+A query sent with `"private": true` (the UI's "Private" choice) then runs every LLM call
+on that local model: the answer, grading, rewrites and cache checks.
+- **What stays local.** No question or excerpt reaches a cloud LLM.
+- **What does not.** Retrieval still uses Qdrant, and conversation turns and cached
+  answers are stored in Redis. If those are hosted (Qdrant Cloud, Redis Cloud), query
+  vectors and answers still go there.
+
 | Endpoint | Purpose |
 |----------|---------|
 | `POST /api/query` | Ask a question; SSE stream of `token` events, then one `answer` (or `error`) |
-| | Optional scope: `book_filter`, `chapter_filter`, `page_from`/`page_to`, `source_type` (`book`/`paper`), `published_after` (YYYY-MM-DD), `latest_papers` (N newest papers) |
+| | Optional scope: `book_filter`, `chapter_filter`, `page_from`/`page_to`, `source_type` (`book`/`paper`), `published_after` (YYYY-MM-DD), `latest_papers` (N newest papers); `private: true` answers on the local Ollama model |
 | `POST /api/query/sync` | Same, as one JSON response |
 | `GET /api/library` | Indexed books and papers (`source_type`) with their chapters or sections |
 | `GET /api/chunks/{id}` | A cited chunk's stored text, for checking a citation |
+| `GET /api/pages` | A cited page as PNG: `page` plus `source_id` or `chunk_id` (that chunk's lines highlighted), optional `dpi` |
+| `GET /api/info` | The answering model, and the private (Ollama) model if private mode is on |
 | `POST /api/feedback` | Thumbs up/down on an answer (`request_id`, `rating`, optional `comment` and opened citation `chunk_id`); 201, stored in Postgres |
 | `POST /api/ingest` | Upload a PDF (`file`, `title`, optional `force_reingest`); 202 with the job at once |
 | `GET /api/jobs/{job_id}` | The job's state, stage and progress (0 to 1), and its error if it failed |
@@ -457,7 +494,7 @@ Each query log record has `cache_similarity` and `cache_match` (`exact`, `verifi
 ```bash
 pytest -q                                          # tests (SQLite stands in for Postgres)
 ruff check .                                       # lint + import order
-black --line-length 100 app pipeline tests evaluation frontend
+black --line-length 100 app pipeline tests evaluation ui libs
 ```
 
 CI runs all three on every push and pull request, plus the eval regression gate.

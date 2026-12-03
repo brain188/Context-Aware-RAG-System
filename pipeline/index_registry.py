@@ -48,6 +48,7 @@ from app.config import Settings, get_logger, get_settings
 from app.db.engine import create_database
 from app.db.repositories import IndexVersionRepository
 from app.services.index_version import (
+    BUILD_DOCUMENTS_KEY,
     CHUNK_SCHEMA_KEY,
     chunking_stamp,
     embedder_stamp,
@@ -72,7 +73,7 @@ logger = get_logger(__name__)
 # Collection metadata keys written by the registry (next to the stamps).
 STATUS_KEY = "build_status"  # building | ready | failed | retired ("active" = the alias target)
 VERSION_KEY = "index_version"
-BOOKS_KEY = "books"
+BOOKS_KEY = BUILD_DOCUMENTS_KEY  # the documents in the build: books and papers
 MANIFEST_KEY = "corpus_manifest_hash"
 CHUNKING_HASH_KEY = "chunking_config_hash"
 CREATED_KEY = "created_at"

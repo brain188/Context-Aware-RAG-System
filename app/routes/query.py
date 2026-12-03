@@ -60,9 +60,10 @@ async def query(
     body: QueryRequest, request: Request, services: Services = Depends(get_services)
 ) -> EventSourceResponse:
     """Answer a question, streaming tokens then the cited answer."""
-    prepared = services.pipeline.prepare(body, request.state.request_id)
+    pipeline = services.pipeline_for(body.private)
+    prepared = pipeline.prepare(body, request.state.request_id)
     show_details = services.settings.environment == "dev"
-    return EventSourceResponse(_sse_events(services.pipeline, prepared, show_details))
+    return EventSourceResponse(_sse_events(pipeline, prepared, show_details))
 
 
 @router.post("/query/sync", response_model=QueryResponse, responses=_ERRORS)
@@ -70,9 +71,10 @@ async def query_sync(
     body: QueryRequest, request: Request, services: Services = Depends(get_services)
 ) -> QueryResponse:
     """Answer a question in one response (evaluation and simple clients)."""
-    prepared = services.pipeline.prepare(body, request.state.request_id)
+    pipeline = services.pipeline_for(body.private)
+    prepared = pipeline.prepare(body, request.state.request_id)
     final: AnswerEvent | None = None
-    async for event in services.pipeline.run(prepared):
+    async for event in pipeline.run(prepared):
         if isinstance(event, AnswerEvent):
             final = event
     if final is None:

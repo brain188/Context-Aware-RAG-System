@@ -48,6 +48,9 @@ LEGACY_SPARSE_ENCODER = "bm25-v1"
 # How chunks were cut: one index holds chunks of one kind only.
 CHUNKING_STAMP_FIELDS = ("chunk_min_tokens", "chunk_max_tokens", "chunk_overlap_tokens")
 CHUNK_SCHEMA_KEY = "chunk_schema_version"
+# The build record's list of documents ({title, source_path, sha256, source_id, ...}),
+# written by pipeline/index_registry.py; the page renderer finds files through it.
+BUILD_DOCUMENTS_KEY = "books"
 
 _FINGERPRINT_FIELDS = (
     "qdrant_collection",
