@@ -20,6 +20,7 @@ from app.db.engine import Database
 from app.dependencies import Services, build_services, warm_models
 from app.errors import MAPPED_EXCEPTIONS, error_response
 from app.middleware import RequestIdMiddleware
+from app.security.middleware import SecurityMiddleware, check_auth_config
 from app.models import ErrorResponse
 from app.routes import feedback, health, info, ingest, jobs, library, pages, query
 from app.services.index_version import IndexMismatchError, check_index_embedder
@@ -102,6 +103,8 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         resolved = settings or (services.settings if services else get_settings())
         app.state.settings = resolved
+        # Refuses to start in prod without API keys, before anything is built.
+        app.state.authenticator = check_auth_config(resolved)
         owned = services is None
         app.state.services = services or build_services(resolved)
         try:
@@ -128,6 +131,8 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             await app.state.services.aclose()
 
     app = FastAPI(title="Personal RAG", version="0.3.0", lifespan=lifespan)
+    # The last added runs first: request ids are set before auth refuses anything.
+    app.add_middleware(SecurityMiddleware)
     app.add_middleware(RequestIdMiddleware)
     _register_exception_handlers(app)
     for module in (query, feedback, ingest, jobs, library, pages, info, health):

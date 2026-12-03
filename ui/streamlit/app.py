@@ -3,7 +3,8 @@
 It talks to the API over HTTP only (no imports from app/ or pipeline/). Run from
 the project root:
     streamlit run ui/streamlit/app.py
-Set RAG_API_URL if the API is not on http://localhost:8000.
+Set RAG_API_URL if the API is not on http://localhost:8000, and RAG_API_KEY when the
+API requires a key (API_KEYS).
 """
 
 import streamlit as st

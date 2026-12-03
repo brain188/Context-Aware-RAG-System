@@ -28,6 +28,8 @@ def _raise_for(response: httpx.Response) -> None:
     except ValueError:
         body = {}
     detail = body.get("detail") or body.get("error") or response.reason_phrase
+    if response.status_code == 401:
+        detail = f"{detail} Set RAG_API_KEY for the UI (see API_KEYS in infra/.env)."
     raise ApiError(str(detail), status=response.status_code, code=body.get("error"))
 
 
@@ -57,9 +59,13 @@ class ApiClient:
         base_url: str,
         transport: httpx.BaseTransport | None = None,
         timeout: httpx.Timeout = DEFAULT_TIMEOUT,
+        api_key: str | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
-        self._http = httpx.Client(base_url=self.base_url, transport=transport, timeout=timeout)
+        headers = {"X-API-Key": api_key} if api_key else {}
+        self._http = httpx.Client(
+            base_url=self.base_url, transport=transport, timeout=timeout, headers=headers
+        )
 
     def close(self) -> None:
         self._http.close()

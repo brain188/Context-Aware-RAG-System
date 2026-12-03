@@ -103,6 +103,18 @@ class TestClient:
         assert str(caught.value) == "Private mode is off"
         assert (caught.value.status, caught.value.code) == (400, "private_mode_unavailable")
 
+    def test_sends_the_api_key_and_explains_a_401(self) -> None:
+        keys: list[str | None] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            keys.append(request.headers.get("X-API-Key"))
+            return httpx.Response(401, json={"error": "unauthorized", "detail": "Send a key."})
+
+        client = ApiClient("http://api.test", transport=httpx.MockTransport(handler), api_key="k1")
+        with pytest.raises(ApiError, match="RAG_API_KEY") as caught:
+            client.library()
+        assert keys == ["k1"] and caught.value.status == 401
+
     def test_an_unreachable_api_is_an_api_error(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError("refused")

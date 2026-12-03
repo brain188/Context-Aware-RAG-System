@@ -48,7 +48,7 @@ streamlit==1.59.2   # ui/streamlit (also ui/streamlit/requirements.txt)
 # Dev / testing
 pytest
 pytest-asyncio
-fakeredis           # in-memory Redis for service/API tests
+fakeredis[lua]      # in-memory Redis for service/API tests (lua: the rate-limit script)
 aiosqlite           # SQLite stand-in for Postgres in repository and migration tests
 ruff                # lint + format
 black

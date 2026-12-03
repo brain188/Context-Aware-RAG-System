@@ -86,6 +86,8 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "ingest_upload_dir": tmp_path / "uploads",
         "warm_models_on_startup": False,
         "health_timeout_seconds": 2.0,
+        # Bursts of test requests would trip the limits; tests/test_security.py turns them on.
+        "rate_limit_enabled": False,
     }
     return Settings(_env_file=None, **{**values, **overrides})
 

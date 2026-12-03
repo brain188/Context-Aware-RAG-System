@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Repo root, resolved from this file so config loads regardless of working directory.
@@ -220,6 +220,18 @@ class Settings(BaseSettings):
     page_cache_max_mb: int = 512  # oldest images are deleted past this
     page_render_default_dpi: int = 110
 
+    # --- Security (app/security/) ---
+    # Named API keys as "name:sha256hex,...", made with `python -m app.security.auth new-key
+    # NAME`. Clients send the key in X-API-Key. Empty = no auth (refused in prod).
+    api_keys: str = ""
+    rate_limit_enabled: bool = True
+    # Per key: queries and uploads (LLM calls, hours of CPU) ...
+    rate_limit_query_per_minute: int = Field(default=20, ge=1)
+    rate_limit_query_burst: int = Field(default=5, ge=1)
+    # ... and every other route (library, pages, jobs, feedback).
+    rate_limit_per_minute: int = Field(default=300, ge=1)
+    rate_limit_burst: int = Field(default=60, ge=1)
+
     # --- API runtime ---
     warm_models_on_startup: bool = True
     health_timeout_seconds: float = 5.0
@@ -261,6 +273,15 @@ class Settings(BaseSettings):
     bm25_b: float = 0.75
     # Typical chunk length in words, for BM25 length normalization.
     bm25_avg_doc_length: float = 256.0
+
+    @field_validator("api_keys", mode="after")
+    @classmethod
+    def _api_keys_well_formed(cls, v: str) -> str:
+        """Fail at startup on a malformed API_KEYS, not on the first request."""
+        from app.security.auth import parse_api_keys  # no app imports there: no cycle
+
+        parse_api_keys(v)
+        return v
 
     @field_validator("qdrant_api_key", mode="after")
     @classmethod

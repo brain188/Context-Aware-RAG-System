@@ -8,13 +8,16 @@ import streamlit as st
 from ragui.client import ApiClient
 
 API_URL_ENV = "RAG_API_URL"
+API_KEY_ENV = "RAG_API_KEY"  # one of the API's keys (API_KEYS), when it requires one
 DEFAULT_API_URL = "http://localhost:8000"
 
 
 @st.cache_resource
 def client() -> ApiClient:
     """One client (and connection pool) for the whole Streamlit server."""
-    return ApiClient(os.environ.get(API_URL_ENV, DEFAULT_API_URL))
+    return ApiClient(
+        os.environ.get(API_URL_ENV, DEFAULT_API_URL), api_key=os.environ.get(API_KEY_ENV) or None
+    )
 
 
 @st.cache_data(ttl=60, show_spinner=False)

@@ -272,6 +272,29 @@ streamlit run ui/streamlit/app.py                          # UI on :8501
 Or run the API and the worker in Docker too:
 `docker compose -f infra/docker-compose-dev.yml --profile app up -d`.
 
+### API keys and rate limits
+
+Every route except `/health` and `/health/live` needs an `X-API-Key` once `API_KEYS` is set
+([ADR-0009](docs/adr/0009-api-keys-and-token-bucket-rate-limits.md)):
+
+```bash
+python -m app.security.auth new-key ui       # prints the key once, and its API_KEYS entry
+# infra/.env:   API_KEYS=ui:<sha256>          (several: comma-separated)
+curl -H "X-API-Key: <key>" localhost:8000/api/library
+$env:RAG_API_KEY="<key>"; streamlit run ui/streamlit/app.py    # the UI sends it
+```
+
+- **Keys.** Only hashes are stored, and keys are compared in constant time. A missing or
+  wrong key gets 401 `unauthorized`.
+- **Without `API_KEYS`.** Dev runs open (with a warning). `ENVIRONMENT=prod` refuses to
+  start. The API docs (`/docs`) are open in dev and need a key in prod.
+- **Rate limits.** Each key has two token buckets in Redis:
+  - queries and uploads: `RATE_LIMIT_QUERY_PER_MINUTE` (20), bursts of
+    `RATE_LIMIT_QUERY_BURST` (5);
+  - every other route: `RATE_LIMIT_PER_MINUTE` (300), bursts of `RATE_LIMIT_BURST` (60).
+- **Over the limit.** A request gets 429 `rate_limited` with `Retry-After`. If Redis is
+  down, requests are let through.
+
 ### The UI
 
 `streamlit run ui/streamlit/app.py` opens two pages; set `RAG_API_URL` if the API is not

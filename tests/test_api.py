@@ -100,11 +100,16 @@ class TestQueryErrors:
         assert body["error"] == "validation_error" and "question" in body["detail"]
 
     def test_production_hides_internal_details(self, tmp_path: Path, llm: FakeLLM) -> None:
-        settings = make_settings(tmp_path, environment="prod")
+        # Prod refuses to start without API keys (app/security), so this one has a key.
+        settings = make_settings(
+            tmp_path, environment="prod", api_keys=f"test:{hashlib.sha256(b'k').hexdigest()}"
+        )
         llm.fail_stream = True
         with _client(settings, llm) as client:
             response = client.post(
-                "/api/query/sync", json={"question": "What is the KL divergence?"}
+                "/api/query/sync",
+                json={"question": "What is the KL divergence?"},
+                headers={"X-API-Key": "k"},
             )
         assert response.status_code == 502
         assert response.json()["detail"] is None
