@@ -69,6 +69,8 @@ class QueryLogRecord(BaseModel):
     context_chunks: list[list[str]] = Field(default_factory=list)
     context_tokens: int | None = None
     grounding: str | None = None  # output guard verdict
+    # The grounding check (Verification without request_id); None when it did not run.
+    verification: dict | None = None
     status: str = "incomplete"  # answered | low_confidence | not_covered | error | cancelled
     citations: list[str] = Field(default_factory=list)  # cited chunk ids
     answer: str | None = None  # the text the reader got, notes included

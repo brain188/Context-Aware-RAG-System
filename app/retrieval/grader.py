@@ -101,7 +101,7 @@ class RetrievalGrader:
         request_id: str,
     ) -> GradeResult:
         system, prompt = build_grading_prompt(
-            question, format_sources(chunks), self._prompt_version
+            question, format_sources(chunks, self._prompt_version), self._prompt_version
         )
         try:
             reply = await self._llm.generate_structured(

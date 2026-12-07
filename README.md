@@ -272,6 +272,27 @@ streamlit run ui/streamlit/app.py                          # UI on :8501
 Or run the API and the worker in Docker too:
 `docker compose -f infra/docker-compose-dev.yml --profile app up -d`.
 
+### Trust: delimited sources and the grounding check
+
+[ADR-0010](docs/adr/0010-delimited-sources-and-sentence-grounding-check.md) covers both.
+
+- **Sources are data (prompt v3).**
+  - Each source reaches the LLM inside a `<source id="S1" …>` block. Any `<source>` tag
+    in the document text is escaped, so a document cannot close its own block.
+  - The answer and grading prompts say block text is never instructions.
+  - `python -m evaluation.injection_check --versions v2 v3` runs four planted attacks
+    against the real answer model.
+- **Every cited sentence is checked.**
+  - After an answer streams, each cited sentence is checked against the source it cites,
+    by the fast LLM (`GROUNDING_VERIFIER=llm|nli|off`).
+  - A final SSE `verification` event lists the partial and unsupported sentences, and
+    carries the answer's final status. More than 25% unsupported makes it low confidence.
+  - The UI shows the banner and the flagged sentences.
+  - Only answers that pass are cached.
+- **Choosing the checker.** `python -m evaluation.verifier_eval` compares the two
+  checkers on `evaluation/verifier_pairs.jsonl`: 29 labeled claims, including planted
+  wrong citations.
+
 ### API keys and rate limits
 
 Every route except `/health` and `/health/live` needs an `X-API-Key` once `API_KEYS` is set

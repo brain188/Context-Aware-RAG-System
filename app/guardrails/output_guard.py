@@ -10,7 +10,7 @@ is recognized and passed through as "not covered".
 from dataclasses import dataclass
 from typing import Literal
 
-from app.services.citation import cited_indices, has_valid_marker
+from app.services.citation import cited_indices, has_valid_marker, normalize_markers
 
 GroundingStatus = Literal["grounded", "not_covered", "ungrounded"]
 
@@ -51,8 +51,8 @@ class GroundingGate:
         return ""
 
     def finish(self) -> GroundingVerdict:
-        """Judge the complete answer."""
-        text = "".join(self._parts).strip()
+        """Judge the complete answer (markers normalized to [S1])."""
+        text = normalize_markers("".join(self._parts).strip())
         valid, invalid = cited_indices(text, self._source_count)
         if valid:
             return GroundingVerdict("grounded", text, invalid)

@@ -32,6 +32,7 @@ from app.services.cache_matcher import CacheMatcher
 from app.services.context_expander import ContextExpander
 from app.services.conversation import ConversationStore, QueryRewriter
 from app.services.generator import AnswerGenerator
+from app.services.grounding_verifier import GroundingVerifier
 from app.services.index_version import IndexVersionProvider, embedder_stamp
 from app.services.library import LibraryCatalog
 from app.services.query_logger import JsonlQueryLog, QueryLogSink
@@ -215,8 +216,12 @@ async def build_test_services(
     llm: FakeLLM,
     redis: FakeAsyncRedis,
     query_log: QueryLogSink | None = None,
+    verifier: GroundingVerifier | None = None,
 ) -> Services:
-    """Wire the real services around the fakes, the same way build_services() does."""
+    """Wire the real services around the fakes, the same way build_services() does.
+
+    The grounding check is off unless *verifier* is given (tests/test_trust.py).
+    """
     qdrant = await seeded_qdrant(settings)
     embedder, scorer = FakeEmbedder(), FakeScorer()
     catalog = LibraryCatalog(qdrant, settings)
@@ -243,6 +248,7 @@ async def build_test_services(
         query_log=query_log,
         llm_model=llm.model,
         expander=ContextExpander(qdrant, settings),
+        verifier=verifier,
     )
 
     return Services(

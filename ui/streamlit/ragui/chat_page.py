@@ -10,6 +10,7 @@ from ragui.client import ApiError
 from ragui.view import (
     STATUS_NOTES,
     Scope,
+    flagged_lines,
     arxiv_url,
     citation_pages,
     markdown_math,
@@ -168,11 +169,21 @@ def render_answer(message: dict[str, Any]) -> None:
     note = STATUS_NOTES.get(message.get("status", ""))
     if note:
         getattr(st, note[0])(note[1])
+    verification = message.get("verification") or {}
+    flagged = flagged_lines(verification)
+    if flagged:
+        with st.expander(f"{len(flagged)} sentence(s) not fully backed by the cited source"):
+            for line in flagged:
+                st.markdown(line)
     details = []
     if message.get("cache_hit"):
         details.append("served from cache")
     if message.get("private"):
         details.append("answered privately")
+    if verification.get("state") == "verified" and not flagged:
+        details.append(f"all {verification.get('checked', 0)} cited sentences checked")
+    elif verification.get("state") == "failed":
+        details.append("the grounding check failed")
     if details:
         st.caption(" · ".join(details).capitalize() + ".")
     for index, citation in enumerate(message.get("citations", [])):
@@ -190,6 +201,7 @@ def ask(question: str, session: str, scope: Scope) -> None:
     with st.chat_message("assistant"):
         placeholder = st.empty()
         streamed = ""
+        message: dict[str, Any] | None = None
         try:
             for event, data in shared.client().stream_query(
                 query_payload(question, session, scope)
@@ -198,7 +210,6 @@ def ask(question: str, session: str, scope: Scope) -> None:
                     streamed += data["token"]
                     placeholder.markdown(markdown_math(streamed) + "▌")
                 elif event == "answer":
-                    placeholder.empty()
                     message = {
                         "role": "assistant",
                         "content": data["text"],
@@ -208,14 +219,21 @@ def ask(question: str, session: str, scope: Scope) -> None:
                         "request_id": data["request_id"],
                         "private": scope.private,
                     }
-                    st.session_state.messages.append(message)
-                    render_answer(message)
+                    # The text is final; the grounding check may still follow.
+                    placeholder.markdown(markdown_math(data["text"]))
+                elif event == "verification" and message is not None:
+                    message["verification"] = data
+                    message["status"] = data["status"]
                 elif event == "error":
                     placeholder.empty()
                     st.error(f"The query failed: {data.get('detail') or data.get('error')}")
         except ApiError as exc:
             placeholder.empty()
             st.error(f"Could not get an answer: {exc}")
+        if message is not None:
+            placeholder.empty()
+            st.session_state.messages.append(message)
+            render_answer(message)
 
 
 def render() -> None:

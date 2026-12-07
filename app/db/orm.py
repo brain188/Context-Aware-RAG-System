@@ -234,6 +234,9 @@ class QueryLog(Base):
     context_chunks: Mapped[list[Any]] = mapped_column(default=list)
     context_tokens: Mapped[int | None] = mapped_column(Integer)
     grounding: Mapped[str | None] = mapped_column(String(16))
+    # The per-sentence grounding check: flagged sentences, unsupported ratio, checker.
+    verification: Mapped[dict[str, Any] | None] = mapped_column()
+    unsupported_ratio: Mapped[float | None] = mapped_column(Float)
     status: Mapped[str] = mapped_column(String(16), index=True)
     answer: Mapped[str | None] = mapped_column(Text)
     citations: Mapped[list[Any]] = mapped_column(default=list)  # cited chunk ids

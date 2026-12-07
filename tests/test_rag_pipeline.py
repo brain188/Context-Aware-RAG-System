@@ -60,7 +60,7 @@ class TestAnsweredPath:
         assert record["status"] == "answered" and record["grade"] == "correct"
         assert record["reranked"][0]["chunk_id"] == CHUNK_IDS["kl"]
         assert record["citations"] == [CHUNK_IDS["kl"]]
-        assert record["index_version"] and record["prompt_version"] == "v2"
+        assert record["index_version"] and record["prompt_version"] == "v3"
         assert {"retrieve", "rerank", "grade", "generate", "total"} <= set(record["latency_ms"])
         assert "distribution differs" not in json.dumps(record)  # no chunk text in logs
 

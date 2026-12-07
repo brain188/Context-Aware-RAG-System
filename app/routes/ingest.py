@@ -23,10 +23,10 @@ router = APIRouter(prefix="/api/ingest", tags=["ingest"])
 )
 async def start_ingest(
     request: Request,
-    file: Annotated[UploadFile, File(..., description="The book, as a PD")],
+    file: Annotated[UploadFile, File(..., description="The book, as a PDF")],
     title: str = Form(..., description="Title used as the book's metadata key and in citations"),
     force_reingest: bool = Form(False, description="Replace the book if it is already indexed"),
     services: Services = Depends(get_services),
 ) -> IngestJobStatus:
     """Store the PDF and queue it for the ingest worker; returns at once with the job."""
-    return await services.ingest_queue.submit(file, title, force_reingest, request.state.request_id)
+    return await services.ingest_queue.submit(file, title, force_reingest, request.state.request_id) 

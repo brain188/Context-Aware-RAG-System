@@ -148,11 +148,43 @@ class Answer(BaseModel):
     cache_hit: bool = False
 
 
+# How well one answer sentence is backed by the source(s) it cites.
+SupportVerdict = Literal["supported", "partial", "unsupported"]
+
+
+class SentenceCheck(BaseModel):
+    """One cited sentence of an answer, checked against its sources."""
+
+    sentence: str  # the sentence without its markers
+    markers: list[str]  # the markers it cites, e.g. ["[S1]", "[S3]"]
+    verdict: SupportVerdict
+    reason: str | None = None
+
+
+class Verification(BaseModel):
+    """The grounding check of an answer, sent after it (SSE event `verification`).
+
+    `status` is the answer's final status: an answer whose share of unsupported
+    sentences is over GROUNDING_MAX_UNSUPPORTED_RATIO becomes low_confidence.
+    """
+
+    request_id: str
+    state: Literal["verified", "skipped", "failed"]
+    checker: str | None = None  # "llm:<model>" or "nli:<model>"
+    checked: int = 0  # cited sentences checked
+    uncited: int = 0  # sentences with no marker (not checked)
+    flagged: list[SentenceCheck] = Field(default_factory=list)  # partial and unsupported
+    unsupported_ratio: float = 0.0  # unsupported / checked
+    status: AnswerStatus = "answered"
+    detail: str | None = None  # why it was skipped or failed
+
+
 class QueryResponse(BaseModel):
     """Non-streaming query response (used in tests and sync clients)."""
 
     answer: Answer
     request_id: str
+    verification: Verification | None = None
 
 
 # ---------------------------------------------------------------------------

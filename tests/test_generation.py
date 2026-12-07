@@ -76,6 +76,18 @@ class TestPrompts:
                     "cache_match_user",
                 },
             ),
+            (
+                "v3",
+                {
+                    "retrieval_rewrite_system",
+                    "retrieval_rewrite_user",
+                    "cache_match_system",
+                    "cache_match_user",
+                    "source_block",
+                    "verify_system",
+                    "verify_user",
+                },
+            ),
         ],
     )
     def test_each_version_has_every_template_the_app_loads(

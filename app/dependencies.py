@@ -31,6 +31,7 @@ from app.retrieval.sparse_encoder import BM25SparseEncoder
 from app.services.cache_matcher import CacheMatcher
 from app.services.conversation import ConversationStore, QueryRewriter
 from app.services.generator import AnswerGenerator
+from app.services.grounding_verifier import GroundingVerifier, build_checker
 from app.services.index_version import IndexVersionProvider
 from app.services.ingest_queue import IngestQueue
 from app.services.library import LibraryCatalog
@@ -218,6 +219,7 @@ def build_pipeline(
         query_log=shared.query_log,
         llm_model=generation_llm.model,
         expander=ContextExpander(shared.qdrant, settings),
+        verifier=GroundingVerifier(build_checker(settings, fast_llm), settings),
     )
     return pipeline, cache
 

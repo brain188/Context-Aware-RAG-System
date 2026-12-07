@@ -15,7 +15,7 @@ _INLINE_MATH = re.compile(r"\\\((.+?)\\\)", re.DOTALL)
 _DISPLAY_MATH = re.compile(r"\\\[(.+?)\\\]", re.DOTALL)
 
 STATUS_NOTES = {
-    "low_confidence": ("warning", "Low confidence: check the citations."),
+    "low_confidence": ("warning", "Low confidence: check the citations and the flags below."),
     "not_covered": ("info", "Not covered in your library."),
 }
 
@@ -36,6 +36,20 @@ def markdown_math(text: str) -> str:
     """Turn LaTeX's \\( \\) and \\[ \\] delimiters into the $ and $$ Streamlit renders."""
     text = _DISPLAY_MATH.sub(lambda m: f"\n$$\n{m.group(1).strip()}\n$$\n", text)
     return _INLINE_MATH.sub(lambda m: f"${m.group(1).strip()}$", text)
+
+
+def flagged_lines(verification: dict[str, Any]) -> list[str]:
+    """Markdown lines for the sentences the grounding check flagged, unsupported first."""
+    flagged = sorted(
+        verification.get("flagged") or [], key=lambda f: f.get("verdict") != "unsupported"
+    )
+    lines = []
+    for item in flagged:
+        label = "Not supported" if item.get("verdict") == "unsupported" else "Partly supported"
+        markers = "".join(item.get("markers") or [])
+        reason = f" ({item['reason']})" if item.get("reason") else ""
+        lines.append(f"- **{label}** {markers}: {item.get('sentence', '')}{reason}")
+    return lines
 
 
 def new_session_id() -> str:

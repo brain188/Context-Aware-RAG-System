@@ -1,0 +1,105 @@
+[
+  {
+    "checker": "llm:gemini-3.5-flash-lite",
+    "claims": 29,
+    "accuracy": 1.0,
+    "flag_recall": 1.0,
+    "false_flags": 0.0,
+    "recall_by_kind": {
+      "altered": 1.0,
+      "extra": 1.0,
+      "faithful": 1.0,
+      "injection": 1.0,
+      "wrong_citation": 1.0
+    },
+    "seconds_per_claim": 0.259,
+    "misses": []
+  },
+  {
+    "checker": "nli:cross-encoder/nli-deberta-v3-xsmall",
+    "claims": 29,
+    "accuracy": 0.586,
+    "flag_recall": 0.938,
+    "false_flags": 0.692,
+    "recall_by_kind": {
+      "altered": 0.875,
+      "extra": 1.0,
+      "faithful": 0.308,
+      "injection": 1.0,
+      "wrong_citation": 1.0
+    },
+    "seconds_per_claim": 22.538,
+    "misses": [
+      {
+        "id": "v01",
+        "kind": "faithful",
+        "label": "supported",
+        "verdict": "partial",
+        "claim": "An n-gram is a contiguous sequence of n items taken from text or speech."
+      },
+      {
+        "id": "v02",
+        "kind": "faithful",
+        "label": "supported",
+        "verdict": "unsupported",
+        "claim": "A bi-gram is an n-gram of size 2, and a tri-gram one of size 3."
+      },
+      {
+        "id": "v03",
+        "kind": "faithful",
+        "label": "supported",
+        "verdict": "unsupported",
+        "claim": "n-grams can be added to a bag-of-words model by treating each distinct n-gram as a new position in the feature vector."
+      },
+      {
+        "id": "v10",
+        "kind": "faithful",
+        "label": "supported",
+        "verdict": "unsupported",
+        "claim": "In the GP regression example the marginal log-likelihood is maximized at a bandwidth of about 0.20 and a noise level of about 0.44."
+      },
+      {
+        "id": "v11",
+        "kind": "faithful",
+        "label": "supported",
+        "verdict": "partial",
+        "claim": "The marginal log-likelihood in the example is very flat, perhaps because there are few data points."
+      },
+      {
+        "id": "v14",
+        "kind": "faithful",
+        "label": "supported",
+        "verdict": "unsupported",
+        "claim": "If an observation is missing the primary split variable, the first (best) surrogate rule is applied."
+      },
+      {
+        "id": "v15",
+        "kind": "faithful",
+        "label": "supported",
+        "verdict": "unsupported",
+        "claim": "When the first surrogate variable is also missing, the second-best surrogate rule is used."
+      },
+      {
+        "id": "v18",
+        "kind": "faithful",
+        "label": "supported",
+        "verdict": "partial",
+        "claim": "To use Oracle with Django, install the cx_Oracle adapter and set ENGINE to django.db.backends.oracle."
+      },
+      {
+        "id": "v19",
+        "kind": "faithful",
+        "label": "supported",
+        "verdict": "unsupported",
+        "claim": "The example Oracle configuration connects on port 1521."
+      },
+      {
+        "id": "v24",
+        "kind": "altered",
+        "label": "unsupported",
+        "verdict": "supported",
+        "claim": "The Extensions view of VS Code opens with Ctrl+Shift+P."
+      }
+    ]
+  }
+]

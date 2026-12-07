@@ -239,6 +239,7 @@ class FakeApi:
         self.queries: list[dict[str, Any]] = []
         self.pages: list[tuple[str, int, str | None]] = []
         self.private_model: str | None = "ollama:qwen3:8b"
+        self.verification: dict[str, Any] | None = None
 
     def info(self) -> dict[str, Any]:
         return {"model": "gemini:gemini-3.8-flash", "private_model": self.private_model}
@@ -268,6 +269,8 @@ class FakeApi:
             "cache_hit": False,
             "request_id": "req-1",
         }
+        if self.verification is not None:
+            yield "verification", self.verification
 
 
 def _tiny_png() -> bytes:
@@ -325,6 +328,43 @@ class TestPages:
         assert not at.exception
         query = fake_api.queries[-1]
         assert query["source_type"] == "paper" and query["private"] is True
+
+    def test_a_flagged_answer_gets_a_banner_and_its_sentences(self, fake_api: FakeApi) -> None:
+        fake_api.verification = {
+            "request_id": "req-1",
+            "state": "verified",
+            "checker": "llm:fake",
+            "checked": 1,
+            "flagged": [
+                {
+                    "sentence": "It divides by root dk.",
+                    "markers": ["[S1]"],
+                    "verdict": "unsupported",
+                    "reason": "S1 gives no reason",
+                }
+            ],
+            "unsupported_ratio": 1.0,
+            "status": "low_confidence",
+        }
+        at = _app().run()
+        at.chat_input[0].set_value("Why scale?").run()
+        assert not at.exception
+        assert any("Low confidence" in w.value for w in at.warning)
+        flagged = [e for e in at.expander if "not fully backed" in e.label]
+        assert flagged and any("Not supported" in m.value for m in flagged[0].markdown)
+
+    def test_a_clean_check_is_noted(self, fake_api: FakeApi) -> None:
+        fake_api.verification = {
+            "request_id": "req-1",
+            "state": "verified",
+            "checked": 1,
+            "flagged": [],
+            "status": "answered",
+        }
+        at = _app().run()
+        at.chat_input[0].set_value("Why scale?").run()
+        assert any("cited sentences checked" in c.value for c in at.caption)
+        assert not at.warning
 
     def test_private_mode_is_disabled_when_off(self, fake_api: FakeApi) -> None:
         fake_api.private_model = None

@@ -21,7 +21,7 @@ class AnswerGenerator:
         """Return (system, user) prompts; source i is chunks[i - 1]."""
         system = load_prompt("answer_system", self._version).render(not_covered=NOT_COVERED_MESSAGE)
         user = load_prompt("answer_user", self._version).render(
-            sources=format_sources(chunks), question=question
+            sources=format_sources(chunks, self._version), question=question
         )
         return system, user
 

@@ -1,9 +1,12 @@
 """POST /api/query (SSE stream) and POST /api/query/sync (single JSON response).
 
 SSE events, in order:
-    token   {"token": "...", "request_id": "..."}   zero or more
-    answer  Answer                                   final and authoritative
-    error   ErrorResponse                            instead of answer, if a stage fails
+    token         {"token": "...", "request_id": "..."}   zero or more
+    answer        Answer                                   the text and citations
+    verification  Verification                             last, when the grounding check
+                                                           runs: flagged sentences, and the
+                                                           final status (may lower it)
+    error         ErrorResponse                            instead, if a stage fails
 Input-guard rejections happen before the stream starts and return a plain 400.
 """
 
@@ -16,7 +19,13 @@ from app.config import get_logger
 from app.dependencies import Services, get_services
 from app.errors import error_response
 from app.models import ErrorResponse, QueryRequest, QueryResponse, StreamToken
-from app.services.rag_pipeline import AnswerEvent, PreparedQuery, RagPipeline, TokenEvent
+from app.services.rag_pipeline import (
+    AnswerEvent,
+    PreparedQuery,
+    RagPipeline,
+    TokenEvent,
+    VerificationEvent,
+)
 
 logger = get_logger(__name__)
 
@@ -39,6 +48,8 @@ async def _sse_events(
             if isinstance(event, TokenEvent):
                 token = StreamToken(token=event.text, request_id=rid)
                 yield {"event": "token", "data": token.model_dump_json()}
+            elif isinstance(event, VerificationEvent):
+                yield {"event": "verification", "data": event.verification.model_dump_json()}
             else:
                 yield {"event": "answer", "data": event.answer.model_dump_json()}
     except Exception as exc:
@@ -74,9 +85,15 @@ async def query_sync(
     pipeline = services.pipeline_for(body.private)
     prepared = pipeline.prepare(body, request.state.request_id)
     final: AnswerEvent | None = None
+    verification = None
     async for event in pipeline.run(prepared):
         if isinstance(event, AnswerEvent):
             final = event
+        elif isinstance(event, VerificationEvent):
+            verification = event.verification
     if final is None:
         raise RuntimeError("Pipeline finished without an answer")
-    return QueryResponse(answer=final.answer, request_id=prepared.request_id)
+    answer = final.answer
+    if verification is not None:  # the check may have lowered the status
+        answer = answer.model_copy(update={"status": verification.status})
+    return QueryResponse(answer=answer, request_id=prepared.request_id, verification=verification)

@@ -47,6 +47,9 @@ class Observation:
     grade: str | None = None
     latency_ms: dict[str, float] = field(default_factory=dict)
     error: str | None = None
+    # The grounding check's share of cited sentences backed by their source (1 - the
+    # unsupported ratio); None when the check did not run or was skipped.
+    supported_sentences: float | None = None
 
 
 def is_relevant(ref: SourceRef, expected: ExpectedSource) -> bool:
@@ -146,6 +149,8 @@ def score_question(question: EvalQuestion, observation: Observation, k: int) -> 
             metrics["citation_precision"] = citation_precision(observation.cited, expected)
             metrics["citation_hit"] = citation_hit(observation.cited, expected)
         metrics["mention_coverage"] = mention_coverage(observation.answer, question.must_mention)
+        if observation.supported_sentences is not None:
+            metrics["supported_sentences"] = observation.supported_sentences
     return metrics
 
 

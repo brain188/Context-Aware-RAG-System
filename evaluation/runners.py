@@ -21,7 +21,7 @@ from app.retrieval.filters import filter_from_request, is_unfiltered
 from app.retrieval.hybrid_retriever import HybridRetriever
 from app.retrieval.reranker import Reranker
 from app.services.query_logger import QueryLogRecord, QueryLogSink
-from app.services.rag_pipeline import AnswerEvent, RagPipeline
+from app.services.rag_pipeline import AnswerEvent, RagPipeline, VerificationEvent
 from evaluation.dataset import EvalQuestion
 from evaluation.metrics import Observation, SourceRef
 
@@ -139,6 +139,11 @@ class PipelineRunner:
                     answer = event.answer
                     observation.status, observation.answer = answer.status, answer.text
                     observation.cited = [ref_from_metadata(c.chunk_id, c) for c in answer.citations]
+                elif isinstance(event, VerificationEvent):
+                    check = event.verification
+                    observation.status = check.status  # the check may lower it
+                    if check.state == "verified":
+                        observation.supported_sentences = round(1 - check.unsupported_ratio, 4)
         except _QUESTION_ERRORS as exc:
             observation.error = _describe(exc)
             logger.warning("Eval question %s failed: %s", question.id, observation.error)

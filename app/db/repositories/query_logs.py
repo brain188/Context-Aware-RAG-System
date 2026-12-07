@@ -40,6 +40,12 @@ def row_from_record(record: QueryLogRecord) -> QueryLog:
         context_chunks=record.context_chunks,
         context_tokens=record.context_tokens,
         grounding=record.grounding,
+        verification=record.verification,
+        unsupported_ratio=(
+            (record.verification or {}).get("unsupported_ratio")
+            if (record.verification or {}).get("state") == "verified"
+            else None
+        ),
         status=record.status,
         answer=record.answer,
         citations=record.citations,

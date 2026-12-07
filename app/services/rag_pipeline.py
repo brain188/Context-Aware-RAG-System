@@ -22,7 +22,14 @@ from app.config import Settings, get_logger
 from app.guardrails.input_guard import screen_question
 from app.guardrails.output_guard import GroundingGate
 from app.llm.usage import usage_ledger
-from app.models import Answer, AnswerStatus, Citation, QueryRequest, RetrievalFilter
+from app.models import (
+    Answer,
+    AnswerStatus,
+    Citation,
+    QueryRequest,
+    RetrievalFilter,
+    Verification,
+)
 from app.prompts import NOT_COVERED_MESSAGE
 from app.retrieval.filters import filter_from_request, is_unfiltered
 from app.retrieval.query_embedder import QueryEmbedder
@@ -30,6 +37,7 @@ from app.services.citation import finalize_citations
 from app.services.context_expander import ContextExpander
 from app.services.conversation import ConversationStore, QueryRewriter, Turn
 from app.services.generator import AnswerGenerator
+from app.services.grounding_verifier import GroundingVerifier
 from app.services.index_version import IndexVersionProvider
 from app.services.library import LibraryCatalog
 from app.services.query_logger import QueryLogRecord, QueryLogSink, hash_session_id
@@ -48,13 +56,23 @@ class TokenEvent(BaseModel):
 
 
 class AnswerEvent(BaseModel):
-    """The final, authoritative answer; always the last event."""
+    """The authoritative answer text and citations, after the last token."""
 
     kind: Literal["answer"] = "answer"
     answer: Answer
 
 
-PipelineEvent = TokenEvent | AnswerEvent
+class VerificationEvent(BaseModel):
+    """The grounding check of a generated answer; the last event when it comes.
+
+    Its status is the answer's final status (it may lower "answered" to low_confidence).
+    """
+
+    kind: Literal["verification"] = "verification"
+    verification: Verification
+
+
+PipelineEvent = TokenEvent | AnswerEvent | VerificationEvent
 
 
 @dataclass(frozen=True)
@@ -86,6 +104,7 @@ class RagPipeline:
         query_log: QueryLogSink,
         llm_model: str,
         expander: ContextExpander | None = None,
+        verifier: GroundingVerifier | None = None,
     ) -> None:
         self._settings = settings
         self._embedder = embedder
@@ -99,6 +118,7 @@ class RagPipeline:
         self._query_log = query_log
         self._llm_model = llm_model
         self._expander = expander  # None: generate from the reranked chunks as they are
+        self._verifier = verifier if verifier is not None and verifier.enabled else None
 
     @property
     def llm_model(self) -> str:
@@ -121,7 +141,8 @@ class RagPipeline:
         )
 
     async def run(self, query: PreparedQuery) -> AsyncIterator[PipelineEvent]:
-        """Yield TokenEvents, then one AnswerEvent.
+        """Yield TokenEvents, then one AnswerEvent, then (for answers from the library, when
+        the grounding check is on) one VerificationEvent.
 
         Raises:
             RetrievalError, LLMError: when a stage fails; logged in the query record first.
@@ -181,6 +202,16 @@ class RagPipeline:
                 answer.cache_hit = True
                 yield TokenEvent(text=answer.text)
                 yield await self._finish(query, answer, record)
+                if self._verifier is not None:
+                    # Only answers that passed the check are cached.
+                    yield VerificationEvent(
+                        verification=Verification(
+                            request_id=rid,
+                            state="skipped",
+                            status=answer.status,
+                            detail="served from the cache; checked when it was stored",
+                        )
+                    )
                 return
 
         route = route_query(question, await self._catalog.titles(rid))
@@ -233,15 +264,25 @@ class RagPipeline:
             text = f"{text}\n\n{note}"
         status: AnswerStatus = "low_confidence" if low_confidence else "answered"
         answer = self._answer(query, text, citations, status)
+        yield await self._finish(query, answer, record)
 
-        # Only confident, grounded answers are reused; the library may grow.
-        if status == "answered" and self._settings.semantic_cache_enabled:
+        verified = True
+        if self._verifier is not None:
+            # Markers in the raw text number `chunks` exactly as the model saw them.
+            with timer("verify"):
+                verification = await self._verifier.verify(verdict.text, chunks, status, rid)
+            status = record.status = verification.status
+            record.verification = verification.model_dump(exclude={"request_id"})
+            verified = verification.state == "verified"
+            yield VerificationEvent(verification=verification)
+
+        # Only confident, grounded, checked answers are reused; the library may grow.
+        if status == "answered" and verified and self._settings.semantic_cache_enabled:
             with timer("cache_store"):
                 cached = CachedAnswer(
                     text=text, citations=citations, question=question, created_at=time.time()
                 )
                 await self._cache.store(vector, cached, index_version, query.filters, rid)
-        yield await self._finish(query, answer, record)
 
     async def _not_covered(
         self, query: PreparedQuery, record: QueryLogRecord

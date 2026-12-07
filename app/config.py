@@ -134,7 +134,8 @@ class Settings(BaseSettings):
     llm_grader_max_tokens: int = 300
     # Template set under app/prompts/templates/; bump to roll out (and evaluate) new prompts.
     # v2: grader rates each excerpt; adds the search-query rewrite used after "ambiguous".
-    prompt_version: str = "v2"
+    # v3: sources in delimited <source> blocks, document text declared data (TASKLIST 1.10).
+    prompt_version: str = "v3"
 
     # --- Redis ---
     redis_url: str = "redis://localhost:6379"
@@ -209,6 +210,17 @@ class Settings(BaseSettings):
     # Query records waiting for the database writer; when it is full, new records are
     # dropped from the database (with a WARNING) and kept in the JSONL file only.
     query_log_db_queue_size: int = 1000
+
+    # --- Grounding check (app/services/grounding_verifier.py) ---
+    # Each cited sentence is checked against its cited sources after the answer streams:
+    # "llm" (the fast LLM, one call per answer), "nli" (a local cross-encoder), or "off".
+    grounding_verifier: Literal["llm", "nli", "off"] = "llm"
+    # More unsupported sentences than this share turns an answer low_confidence.
+    grounding_max_unsupported_ratio: float = Field(default=0.25, ge=0.0, le=1.0)
+    grounding_nli_model: str = "cross-encoder/nli-deberta-v3-xsmall"
+    grounding_nli_entailment_threshold: float = Field(default=0.5, ge=0.0, le=1.0)
+    grounding_nli_partial_threshold: float = Field(default=0.2, ge=0.0, le=1.0)
+    llm_verifier_max_tokens: int = 800
 
     # --- Feedback (POST /api/feedback; stored in Postgres next to query_logs) ---
     # The query row is written in the background just after the answer. Feedback that

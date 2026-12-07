@@ -1,0 +1,3 @@
+<source id="$source_id" document="$document" location="$location">
+$text
+</source>

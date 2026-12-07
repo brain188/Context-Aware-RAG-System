@@ -6,13 +6,24 @@ actually provided, so a citation can never name a page that was not retrieved.
 
 A book is cited as "Book → Chapter → pp. 12–14"; a paper as
 "arXiv:1706.03762 §3.2 p.5", its section number read from the section title.
+
+From prompt v3 on, each source reaches the LLM inside a delimited
+<source id="S1" ...> block (the version's source_block template), and any
+<source> tag inside the document text is escaped, so a document cannot close
+its own block and pose as instructions (TASKLIST 1.10).
 """
 
+import html
 import re
+from functools import lru_cache
 
 from app.models import ChunkMetadata, Citation, ScoredChunk
+from app.prompts import PromptNotFoundError, PromptTemplate, load_prompt
 
 _MARKER_RE = re.compile(r"\[S(\d+)\]")
+# What some models write instead of [S1]: 【S1】 or ［S1］ (CJK brackets), [ S1 ], and
+# gpt-oss's 【S1†L5-L8】. normalize_markers() turns them all into [S1].
+_MARKER_VARIANT_RE = re.compile(r"[\[【［]\s*S\s*(\d+)\s*(?:†[^\]】］]*)?[\]】］]")
 # "3.2 Attention" -> "3.2"; "A.1 Proofs" -> "A.1" (the parser keeps the printed number).
 _SECTION_NUMBER_RE = re.compile(r"^((?:\d{1,2}|[A-Z])(?:\.\d{1,2}){0,3})\.?\s")
 
@@ -61,8 +72,48 @@ def _paper_byline(meta: ChunkMetadata) -> str:
     return ", ".join(parts)
 
 
-def format_sources(chunks: list[ScoredChunk]) -> str:
-    """Render chunks as numbered sources for a prompt, each headed by its marker and location."""
+# "<source", "</source" and "< / source" in any case: what could open or close a block.
+_SOURCE_TAG = re.compile(r"<(\s*/?\s*)source\b", re.IGNORECASE)
+
+
+def escape_source_text(text: str) -> str:
+    """Neutralize source tags inside document text ("</source>" -> "&lt;/source>")."""
+    return _SOURCE_TAG.sub(r"&lt;\1source", text)
+
+
+@lru_cache(maxsize=16)
+def _source_block(version: str) -> PromptTemplate | None:
+    """The version's delimited source template, or None for versions before v3."""
+    try:
+        return load_prompt("source_block", version)
+    except PromptNotFoundError:
+        return None
+
+
+def _location(meta: ChunkMetadata) -> str:
+    pages = page_range(meta.page_start, meta.page_end)
+    if meta.source_type == "paper" and meta.arxiv_id:
+        return f"{_paper_byline(meta)} | {meta.section} | {pages}"
+    return f"{meta.chapter} | {meta.section} | {pages}"
+
+
+def format_sources(chunks: list[ScoredChunk], version: str | None = None) -> str:
+    """Render chunks as numbered sources for a prompt.
+
+    With a prompt *version* that has a source_block template (v3 on), each source is
+    a delimited block with escaped text; otherwise (v1, v2) a header line per source.
+    """
+    template = _source_block(version) if version else None
+    if template is not None:
+        return "\n\n".join(
+            template.render(
+                source_id=f"S{i}",
+                document=html.escape(scored.chunk.metadata.book, quote=True),
+                location=html.escape(_location(scored.chunk.metadata), quote=True),
+                text=escape_source_text(scored.chunk.text.strip()),
+            )
+            for i, scored in enumerate(chunks, start=1)
+        )
     blocks = []
     for i, scored in enumerate(chunks, start=1):
         meta = scored.chunk.metadata
@@ -78,11 +129,16 @@ def format_sources(chunks: list[ScoredChunk]) -> str:
     return "\n\n".join(blocks)
 
 
+def normalize_markers(text: str) -> str:
+    """Rewrite marker variants (【S1】, ［S1］, [ S1 ], 【S1†L5】) as [S1]."""
+    return _MARKER_VARIANT_RE.sub(lambda m: f"[S{m.group(1)}]", text)
+
+
 def cited_indices(text: str, source_count: int) -> tuple[list[int], list[int]]:
     """Return (valid, invalid) 1-based source indices cited in *text*, each in first-seen order."""
     valid: list[int] = []
     invalid: list[int] = []
-    for match in _MARKER_RE.finditer(text):
+    for match in _MARKER_RE.finditer(normalize_markers(text)):
         index = int(match.group(1))
         bucket = valid if 1 <= index <= source_count else invalid
         if index not in bucket:
@@ -106,6 +162,7 @@ def finalize_citations(text: str, chunks: list[ScoredChunk]) -> tuple[str, list[
     location (e.g. overlapping chunks of one page) are merged into the first
     marker that cites them. Citations are ordered by first appearance.
     """
+    text = normalize_markers(text)
     valid, _ = cited_indices(text, len(chunks))
     canonical: dict[int, int] = {}  # cited index -> index of the first source at its location
     first_at_location: dict[tuple[str, str, str, int, int], int] = {}
